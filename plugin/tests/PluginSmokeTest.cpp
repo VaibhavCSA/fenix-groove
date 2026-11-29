@@ -248,6 +248,32 @@ int main(int argc, char** argv) {
               "patterns from a learned style never copy the reference");
     }
 
+    // 10b. Regression: GENERATE must give new notes (v0.4.0 report: "the notes are the same")
+    {
+        for (int which = 0; which < 2; ++which) {
+            setParam(*proc, params::styleDna, which == 0 ? 0.0f : static_cast<float>(params::kStyleLearned));
+            setParam(*proc, params::subgenre, static_cast<float>(fenix::Subgenre::UKG2Step));
+            proc->syncParametersNow();
+            proc->syncParametersNow();
+            std::set<uint64_t> hashes;
+            std::set<std::vector<int>> pitchLines;
+            for (int i = 0; i < 5; ++i) {
+                proc->generateNew();
+                proc->syncParametersNow();
+                const auto pt = proc->getPattern();
+                hashes.insert(fenix::patternHash(pt));
+                std::vector<int> line;
+                for (const auto& n : pt.notes) line.push_back(n.pitch);
+                pitchLines.insert(line);
+            }
+            check(hashes.size() == 5 && pitchLines.size() == 5,
+                  juce::String("5 x GENERATE = 5 different note sets (") + (which == 0 ? "UKG stabs" : "learned style") + ")");
+        }
+        check(proc->apvts.getRawParameterValue(params::range)->load() >= 0.4f, "a style never sets RANGE near-flat");
+        setParam(*proc, params::styleDna, 0.0f);
+        proc->syncParametersNow();
+    }
+
     // 11. v0.4 - SOUND panel: load a one-shot, detect its root, play it at the right pitch
     {
         const auto wavFile = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("fenix_a440.wav");

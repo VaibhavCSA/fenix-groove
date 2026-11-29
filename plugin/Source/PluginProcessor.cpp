@@ -121,7 +121,8 @@ void FenixGrooveProcessor::applyStyleSuggestions(const StyleDNA& d) {
     setParam(params::swing, static_cast<float>(d.swing));
     setParam(params::gate, static_cast<float>(d.gate));
     setParam(params::density, static_cast<float>(d.density));
-    setParam(params::range, static_cast<float>(d.range));
+    // >= 0.4: styles learned with v0.4.0 stored a near-flat range ("every pattern the same notes")
+    setParam(params::range, static_cast<float>(std::max(0.4, d.range)));
     setParam(params::glide, static_cast<float>(d.glide));
     setParam(params::groove, static_cast<float>(d.groove));
     setParam(params::bpm, static_cast<float>(d.bpm));

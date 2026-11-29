@@ -210,7 +210,9 @@ StyleDNA learnStyle(const std::vector<Note>& notesIn, int ppq, const std::string
     d.stepwiseBias = moves ? std::clamp(static_cast<double>(steps12) / moves, 0.05, 0.95) : 0.5;
     d.octaveJump = moves ? std::clamp(static_cast<double>(octaves) / moves, 0.0, 0.8) : 0.1;
     d.rootEmphasis = strongN ? std::clamp(static_cast<double>(strongRoot) / strongN, 0.1, 0.95) : 0.6;
-    d.range = std::clamp((hi - lo) / 19.0, 0.0, 1.0);
+    // RANGE knob semantics: ~0.5 = one octave, 1.0 = two. Never learn a near-flat line
+    // (that would make every new pattern the same notes); chords move by progression.
+    d.range = std::clamp((hi - lo) / 24.0, 0.4, 1.0);
 
     // Chords: mostly multi-voice onsets -> the Chord Stabs style.
     const bool stabs = chordOnsets * 2 > static_cast<int>(ons.size());
@@ -218,6 +220,7 @@ StyleDNA learnStyle(const std::vector<Note>& notesIn, int ppq, const std::string
     d.bassStyle = BassStyle::Syncopated;
     d.chordSize = stabs ? std::clamp(static_cast<int>(std::lround(static_cast<double>(voiceSum) / ons.size())), 2, 4) : 4;
     d.chordAware = stabs;
+    if (stabs) d.range = 1.0;
     d.minorProgression = {0, 3, 5, 4};
     d.majorProgression = {0, 5, 1, 4};
 

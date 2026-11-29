@@ -358,30 +358,51 @@ int nearestChordTone(int deg, int chordRoot, int n) {
 // Chord Stabs: every onset becomes a diatonic 7th chord (rootless 9th voicing at high
 // complexity) on the bar's chord root, voiced in a one-octave window around the root so
 // consecutive chords move smoothly. Applied after timing, so rhythm logic is untouched.
+// Chord progressions (scale degrees per bar) for chord-led melodies. Drawn from the pitch
+// stream, so GENERATE / PITCH ONLY give new chords; a style's own progression is the
+// favourite (weight 3 of 11).
+std::array<int, 4> pickProgression(const Ctx& c, uint64_t pitchSeed, const std::array<int, 4>& own) {
+    static const std::array<std::array<int, 4>, 8> minorBank{{{0, 3, 5, 4}, {0, 5, 3, 4}, {0, 5, 2, 6}, {0, 3, 6, 5},
+                                                              {0, 6, 5, 4}, {0, 2, 3, 4}, {0, 3, 0, 4}, {5, 6, 0, 0}}};
+    static const std::array<std::array<int, 4>, 8> majorBank{{{0, 5, 1, 4}, {0, 4, 5, 3}, {0, 3, 4, 4}, {0, 5, 3, 4},
+                                                              {0, 1, 3, 4}, {0, 3, 5, 4}, {5, 3, 0, 4}, {0, 2, 3, 1}}};
+    Rng r(deriveSeed(pitchSeed, kSaltStabs));
+    const auto& bank = c.scale.isMinorFlavoured() ? minorBank : majorBank;
+    const bool hasOwn = own != std::array<int, 4>{0, 0, 0, 0};
+    const int pick = static_cast<int>(r.uniform() * (hasOwn ? 11.0 : 8.0));
+    return (hasOwn && pick >= 8) ? own : bank[static_cast<size_t>(std::min(pick, 7))];
+}
+
 void expandStabs(Pattern& out, const Ctx& c, const std::array<int, 4>& chordProg, const Seeds& seeds) {
     const int n = c.scale.size();
-    std::array<int, 4> prog = chordProg;
-    if (!c.g.chordAware || n != 7) {
-        const std::array<int, 4> minor{0, 3, 5, 4}, major{0, 5, 1, 4};
-        prog = (n != 7) ? std::array<int, 4>{0, 0, 0, 0} : (c.scale.isMinorFlavoured() ? minor : major);
-    }
-    // The pitch stream picks a variant, so PITCH ONLY re-voices the progression.
-    Rng r(deriveSeed(seeds.pitch, kSaltStabs));
-    const int variant = static_cast<int>(r.uniform() * 3.0);
-    if (variant == 1) std::swap(prog[1], prog[2]);
-    if (variant == 2) prog[1] = prog[0];
+    const std::array<int, 4> prog = n == 7 ? chordProg : std::array<int, 4>{0, 0, 0, 0};
+    (void)seeds;
     const int voices = std::clamp(c.dna ? c.dna->chordSize : (c.complexity < 0.3 ? 3 : 4), 2, 4);
     const bool rootless9 = c.complexity > 0.65 && voices == 4 && n == 7;
     std::vector<Note> notes;
     for (const Note& top : out.notes) {
         const int cr = prog[static_cast<size_t>((top.step / 16) % 4)];
-        for (int v = 0; v < voices; ++v) {
-            const int deg = cr + (rootless9 ? 2 + 2 * v : 2 * v);
-            int pitch = c.scale.degreeToPitch(deg, c.rootMidi);
-            while (pitch >= c.rootMidi + 15) pitch -= 12;
-            while (pitch < c.rootMidi - 3) pitch += 12;
+        // Voice the chord so its TOP note is the chord tone nearest the generated melody
+        // note: the melody (different every seed) becomes the stab's top line.
+        std::vector<int> tones;  // pitch classes of the chord, as pitches near the melody
+        for (int v = 0; v < voices; ++v) tones.push_back(c.scale.degreeToPitch(cr + (rootless9 ? 2 + 2 * v : 2 * v), c.rootMidi));
+        int topPitch = tones[0], bestDist = 1 << 20;
+        for (int t : tones)
+            for (int o = -36; o <= 36; o += 12)
+                if (std::abs(t + o - top.pitch) < bestDist) bestDist = std::abs(t + o - top.pitch), topPitch = t + o;
+        std::vector<int> chord{topPitch};
+        for (int t : tones) {  // every other chord tone, just below the top (close voicing)
+            if (floorMod(t - topPitch, 12) == 0) continue;
+            int x = topPitch - floorMod(topPitch - t, 12);
+            chord.push_back(x);
+        }
+        int lowest = *std::min_element(chord.begin(), chord.end());
+        int shift = 0;  // keep stabs in a mid register around the root
+        while (lowest + shift < c.rootMidi - 5) shift += 12;
+        while (topPitch + shift > c.rootMidi + 21) shift -= 12;
+        for (size_t v = 0; v < chord.size(); ++v) {
             Note x = top;
-            x.pitch = std::clamp(pitch, 0, 127);
+            x.pitch = std::clamp(chord[v] + shift, 0, 127);
             x.velocity = std::clamp(top.velocity - (v == 0 ? 0 : 6), 1, 127);
             x.glide = false;
             notes.push_back(x);
@@ -422,6 +443,9 @@ Pattern buildPattern(const Ctx& c, const Seeds& seeds) {
         if (c.dna) prog = c.scale.isMinorFlavoured() ? c.dna->minorProgression : c.dna->majorProgression;
         else prog = c.scale.isMinorFlavoured() ? std::array<int, 4>{0, -2, 2, -1} : std::array<int, 4>{0, -3, -2, 3};
     }
+    // Chord-led melodies (stabs, or a style with chords) draw their progression per seed.
+    // Bass lines and plain genre melodies keep the fixed one (golden hashes unchanged).
+    if (!c.bass && n == 7 && (c.ms == MelodyStyle::Stabs || (c.dna && c.g.chordAware))) prog = pickProgression(c, seeds.pitch, prog);
 
     std::vector<Cell> grid(static_cast<size_t>(bars) * 16);
 
@@ -561,6 +585,27 @@ void applyRange(Pattern& p, const Ctx& c) {
     const int span = iround(c.range * (c.hi - c.lo));  // window width in scale degrees
     const int wLo = std::max(c.lo, -(span / 3));        // a little room below the root, more above
     const int wHi = wLo + span;
+    if (!c.bass && c.ms == MelodyStyle::Stabs) {
+        // Chords: RANGE limits where the chord's lowest voice goes; the whole chord moves
+        // with it by scale steps, so the voicing (and the key) is kept. RANGE 0 = every
+        // chord sits on the root.
+        for (size_t i = 0; i < p.notes.size();) {
+            size_t j = i;
+            int low = p.notes[i].pitch;
+            while (j < p.notes.size() && p.notes[j].start == p.notes[i].start) low = std::min(low, p.notes[j].pitch), ++j;
+            const int d = c.scale.pitchToDegree(low, c.rootMidi);
+            int t = d;
+            if (span >= n) {
+                while (t > wHi) t -= n;
+                while (t < wLo) t += n;
+            }
+            t = std::clamp(t, wLo, wHi);
+            for (size_t k = i; k < j; ++k)
+                p.notes[k].pitch = std::clamp(c.scale.degreeToPitch(c.scale.pitchToDegree(p.notes[k].pitch, c.rootMidi) + (t - d), c.rootMidi), 0, 127);
+            i = j;
+        }
+        return;
+    }
     for (Note& note : p.notes) {
         int d = c.scale.pitchToDegree(note.pitch, c.rootMidi);
         if (span >= n) {  // wide enough to keep the note name: fold by octaves
