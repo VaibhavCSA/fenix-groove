@@ -10,12 +10,17 @@ void normalisePattern(Pattern& p) {
     const int end = p.lengthTicks();
     p.notes.erase(std::remove_if(p.notes.begin(), p.notes.end(), [end](const Note& n) { return n.start >= end || n.start < 0; }),
                   p.notes.end());
-    std::stable_sort(p.notes.begin(), p.notes.end(), [](const Note& a, const Note& b) { return a.start < b.start; });
+    for (Note& n : p.notes) n.pitch = std::clamp(n.pitch, 0, 127);
+    std::stable_sort(p.notes.begin(), p.notes.end(), [](const Note& a, const Note& b) { return a.start != b.start ? a.start < b.start : a.pitch < b.pitch; });
+    // Notes sharing a start are a chord: keep one copy of each pitch.
+    p.notes.erase(std::unique(p.notes.begin(), p.notes.end(), [](const Note& a, const Note& b) { return a.start == b.start && a.pitch == b.pitch; }),
+                  p.notes.end());
     for (size_t i = 0; i < p.notes.size(); ++i) {
         Note& n = p.notes[i];
-        n.pitch = std::clamp(n.pitch, 0, 127);
         n.velocity = std::clamp(n.velocity, 1, 127);
-        const int limit = i + 1 < p.notes.size() ? p.notes[i + 1].start : end;
+        size_t j = i + 1;  // next onset (skip this chord's other voices)
+        while (j < p.notes.size() && p.notes[j].start == n.start) ++j;
+        const int limit = j < p.notes.size() ? p.notes[j].start : end;
         n.length = std::clamp(n.length, 1, std::max(1, limit - n.start));
         if (n.step < 0 || n.step / kStepsPerBar >= p.bars || std::abs(n.step * kTicksPerStep - n.start) > kTicksPerStep)
             n.step = (n.start + kTicksPerStep / 2) / kTicksPerStep;

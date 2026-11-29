@@ -52,8 +52,8 @@ inline juce::StringArray subgenreNames() {
 
 inline juce::StringArray styleNames() {  // host-facing names combine both modes
     juce::StringArray s{"Auto"};
-    for (int i = 0; i < 8; ++i)
-        s.add(juce::String(fenix::bassStyleName(static_cast<fenix::BassStyle>(i))) + " / " +
+    for (int i = 0; i < static_cast<int>(fenix::MelodyStyle::Count); ++i)
+        s.add(juce::String(i < static_cast<int>(fenix::BassStyle::Count) ? fenix::bassStyleName(static_cast<fenix::BassStyle>(i)) : "-") + " / " +
               fenix::melodyStyleName(static_cast<fenix::MelodyStyle>(i)));
     return s;
 }

@@ -45,10 +45,14 @@ int iround(double x) { return static_cast<int>(std::floor(x + 0.5)); }
 
 constexpr uint64_t kSaltChromatic = 0xC4501ull;
 
+constexpr uint64_t kSaltStabs = 0x57AB5ull;
+constexpr uint64_t kSaltOriginal = 0x0816ull;
+
 struct Ctx {
     const GenerationParams& p;
-    const GenreProfile& g;
+    GenreProfile g;  // a copy: a Style DNA overrides its numbers
     const SubgenreProfile& sg;
+    StylePtr dna;
     bool bass;
     BassStyle bs;
     MelodyStyle ms;
@@ -64,12 +68,20 @@ struct Ctx {
         : p(params),
           g(genreProfile(params.genre)),
           sg(subgenreProfile(params.subgenre)),
+          dna(params.style ? params.style : styleForSubgenre(params.subgenre)),
           bass(params.mode == Mode::Bassline),
           scale(params.key, params.scale),
           rootMidi(baseRootMidi(params.mode, params.key, params.octave)) {
         const bool hasSub = params.subgenre != Subgenre::None;
         bs = params.bassStyle ? *params.bassStyle : (hasSub ? sg.bass : g.defaultBass);
         ms = params.melodyStyle ? *params.melodyStyle : (hasSub ? sg.melody : g.defaultMelody);
+        if (dna) {
+            if (!params.bassStyle) bs = dna->bassStyle;
+            if (!params.melodyStyle) ms = dna->melodyStyle;
+            g.rootEmphasis = dna->rootEmphasis, g.stepwiseBias = dna->stepwiseBias, g.octaveJump = dna->octaveJump;
+            g.glideProb = dna->glideProb, g.accentAmount = dna->accentAmount, g.chordAware = dna->chordAware;
+            g.defaultSwing = dna->swing;
+        }
         density = clamp01(params.density + sg.densityBias);  // "None" row has zero biases
         complexity = clamp01(params.complexity + sg.complexityBias);
         glide = clamp01(params.glide + sg.glideBias);
@@ -88,7 +100,9 @@ struct Ctx {
         if (bass && bs == BassStyle::Acid && bars >= 2 && complexity >= 0.7) motifBars = 2;
 
         // Groove: 0.5 is neutral, above pushes toward 16th syncopation, below toward straight 8ths.
-        const auto& tpl = bass ? bassTemplate(bs) : melodyTemplate(ms);
+        const bool explicitStyle = bass ? params.bassStyle.has_value() : params.melodyStyle.has_value();
+        const auto& tpl = (dna && !explicitStyle) ? (bass ? dna->bassTemplate : dna->melodyTemplate)
+                                                  : (bass ? bassTemplate(bs) : melodyTemplate(ms));
         const double gr = (clamp01(params.groove) - 0.5) * 2.0;
         static const double sync[4] = {0.10, 0.45, 0.80, 0.60};
         static const double straight[4] = {0.80, 0.10, 0.60, 0.15};
@@ -97,7 +111,11 @@ struct Ctx {
             double w = tpl[s];
             if (gr > 0) w = w * (1 - 0.4 * gr) + 0.4 * gr * sync[s % 4];
             if (gr < 0) w = w * (1 + 0.4 * gr) - 0.4 * gr * straight[s % 4];
-            if (bass && g.kickAware && bs != BassStyle::Sub && s % 4 == 0) w *= 0.25;  // leave room for the kick
+            if (dna) {
+                if (bass && dna->kick[static_cast<size_t>(s)] && bs != BassStyle::Sub) w *= dna->kickAvoid;
+            } else if (bass && g.kickAware && bs != BassStyle::Sub && s % 4 == 0) {
+                w *= 0.25;  // leave room for the kick
+            }
             prob[s] = std::min(0.98, w * densityScale);
         }
     }
@@ -180,7 +198,8 @@ std::vector<int> makeContour(const Ctx& c, uint64_t seed) {
         const double a = r.uniform(), b = r.uniform(), cc = r.uniform(), d = r.uniform();
         const int s = i % 16;
         // Kick-aware bass rarely plays ON the kick, so the root anchors the offbeat instead.
-        const bool strong = c.bass ? (s % 4 == 0 || (c.g.kickAware && s % 4 == 2)) : (s % 8 == 0);
+        const bool strong = c.bass ? (c.dna ? c.dna->anchor[static_cast<size_t>(s)] : (s % 4 == 0 || (c.g.kickAware && s % 4 == 2)))
+                                   : (s % 8 == 0);
         int v;
         if (c.bass && c.bs == BassStyle::Sub) {
             v = a < 0.8 ? 0 : (b < 0.6 ? fifth - n : 0);
@@ -336,6 +355,44 @@ int nearestChordTone(int deg, int chordRoot, int n) {
     return best;
 }
 
+// Chord Stabs: every onset becomes a diatonic 7th chord (rootless 9th voicing at high
+// complexity) on the bar's chord root, voiced in a one-octave window around the root so
+// consecutive chords move smoothly. Applied after timing, so rhythm logic is untouched.
+void expandStabs(Pattern& out, const Ctx& c, const std::array<int, 4>& chordProg, const Seeds& seeds) {
+    const int n = c.scale.size();
+    std::array<int, 4> prog = chordProg;
+    if (!c.g.chordAware || n != 7) {
+        const std::array<int, 4> minor{0, 3, 5, 4}, major{0, 5, 1, 4};
+        prog = (n != 7) ? std::array<int, 4>{0, 0, 0, 0} : (c.scale.isMinorFlavoured() ? minor : major);
+    }
+    // The pitch stream picks a variant, so PITCH ONLY re-voices the progression.
+    Rng r(deriveSeed(seeds.pitch, kSaltStabs));
+    const int variant = static_cast<int>(r.uniform() * 3.0);
+    if (variant == 1) std::swap(prog[1], prog[2]);
+    if (variant == 2) prog[1] = prog[0];
+    const int voices = std::clamp(c.dna ? c.dna->chordSize : (c.complexity < 0.3 ? 3 : 4), 2, 4);
+    const bool rootless9 = c.complexity > 0.65 && voices == 4 && n == 7;
+    std::vector<Note> notes;
+    for (const Note& top : out.notes) {
+        const int cr = prog[static_cast<size_t>((top.step / 16) % 4)];
+        for (int v = 0; v < voices; ++v) {
+            const int deg = cr + (rootless9 ? 2 + 2 * v : 2 * v);
+            int pitch = c.scale.degreeToPitch(deg, c.rootMidi);
+            while (pitch >= c.rootMidi + 15) pitch -= 12;
+            while (pitch < c.rootMidi - 3) pitch += 12;
+            Note x = top;
+            x.pitch = std::clamp(pitch, 0, 127);
+            x.velocity = std::clamp(top.velocity - (v == 0 ? 0 : 6), 1, 127);
+            x.glide = false;
+            notes.push_back(x);
+        }
+    }
+    std::stable_sort(notes.begin(), notes.end(), [](const Note& a, const Note& b) { return a.start != b.start ? a.start < b.start : a.pitch < b.pitch; });
+    notes.erase(std::unique(notes.begin(), notes.end(), [](const Note& a, const Note& b) { return a.start == b.start && a.pitch == b.pitch; }),
+                notes.end());
+    out.notes = std::move(notes);
+}
+
 Pattern buildPattern(const Ctx& c, const Seeds& seeds) {
     const MotifRhythm mr = makeRhythm(c, seeds.rhythm);
     const std::vector<int> contour = makeContour(c, seeds.pitch);
@@ -361,8 +418,10 @@ Pattern buildPattern(const Ctx& c, const Seeds& seeds) {
 
     // EDM chord following: i-VI-III-VII (minor) or I-V-vi-IV (major), voiced near the root.
     std::array<int, 4> prog{0, 0, 0, 0};
-    if (c.g.chordAware && n == 7) prog = c.scale.isMinorFlavoured() ? std::array<int, 4>{0, -2, 2, -1}
-                                                                     : std::array<int, 4>{0, -3, -2, 3};
+    if (c.g.chordAware && n == 7) {
+        if (c.dna) prog = c.scale.isMinorFlavoured() ? c.dna->minorProgression : c.dna->majorProgression;
+        else prog = c.scale.isMinorFlavoured() ? std::array<int, 4>{0, -2, 2, -1} : std::array<int, 4>{0, -3, -2, 3};
+    }
 
     std::vector<Cell> grid(static_cast<size_t>(bars) * 16);
 
@@ -489,6 +548,7 @@ Pattern buildPattern(const Ctx& c, const Seeds& seeds) {
             nt.length = std::clamp(iround(gap * gate), std::min(6, gap), gap);
         }
     }
+    if (!c.bass && c.ms == MelodyStyle::Stabs) expandStabs(out, c, prog, seeds);
     return out;
 }
 
@@ -513,6 +573,10 @@ void applyRange(Pattern& p, const Ctx& c) {
     // Repeated same-pitch notes shouldn't glide into each other.
     for (size_t i = 0; i + 1 < p.notes.size(); ++i)
         if (p.notes[i].pitch == p.notes[i + 1].pitch) p.notes[i].glide = false;
+    // A squeezed chord can collapse onto one pitch: keep one copy.
+    std::stable_sort(p.notes.begin(), p.notes.end(), [](const Note& a, const Note& b) { return a.start != b.start ? a.start < b.start : a.pitch < b.pitch; });
+    p.notes.erase(std::unique(p.notes.begin(), p.notes.end(), [](const Note& a, const Note& b) { return a.start == b.start && a.pitch == b.pitch; }),
+                  p.notes.end());
 }
 
 }  // namespace
@@ -521,6 +585,17 @@ Pattern generateWithSeeds(const GenerationParams& params, const Seeds& seeds) {
     Ctx c(params);
     Pattern p = buildPattern(c, seeds);
     applyRange(p, c);
+    // Learned styles: take the feel, never the notes. If a bar comes out too close to the
+    // reference, re-draw the pitch stream (and then the rhythm) deterministically.
+    if (c.dna && !c.dna->reference.empty()) {
+        Seeds s = seeds;
+        for (int attempt = 1; attempt <= 12 && referenceSimilarity(p, *c.dna) > kMaxReferenceSimilarity; ++attempt) {
+            s.pitch = deriveSeed(seeds.pitch, kSaltOriginal + static_cast<uint64_t>(attempt));
+            if (attempt > 6) s.rhythm = deriveSeed(seeds.rhythm, kSaltOriginal + static_cast<uint64_t>(attempt));
+            p = buildPattern(c, s);
+            applyRange(p, c);
+        }
+    }
     return p;
 }
 

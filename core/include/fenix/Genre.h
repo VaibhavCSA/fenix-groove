@@ -14,13 +14,14 @@ enum class Subgenre {
     PeakTimeTechno, MelodicTechno, AcidTechno, HypnoticTechno, MinimalTechno,
     MinimalDeepTech, LatinTechHouse, UndergroundTechHouse, FunkyTechHouse,
     ProgressiveHouse, BigRoom, FutureRave, ElectroHouse, FestivalEDM,
+    UKG2Step,  // appended (keeps saved subgenre indices); a full Style DNA, see StyleDNA.h
     Count
 };
 
 enum class Mode { Bassline, Melody };
 
 enum class BassStyle { Rolling, Offbeat, Syncopated, Driving, Funky, Acid, Progressive, Sub, Count };
-enum class MelodyStyle { Hook, Arpeggio, Lead, Pluck, Hypnotic, Motif, CallResponse, Progressive, Count };
+enum class MelodyStyle { Hook, Arpeggio, Lead, Pluck, Hypnotic, Motif, CallResponse, Progressive, Stabs, Count };
 
 struct GenreProfile {
     const char* name;

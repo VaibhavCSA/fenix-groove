@@ -157,7 +157,8 @@ void FenixGrooveEditor::populateStyles() {
     style.att.reset();
     style.box.clear(juce::dontSendNotification);
     style.box.addItem("Auto (genre default)", 1);
-    for (int i = 0; i < 8; ++i)
+    const int n = bass ? static_cast<int>(fenix::BassStyle::Count) : static_cast<int>(fenix::MelodyStyle::Count);
+    for (int i = 0; i < n; ++i)
         style.box.addItem(bass ? fenix::bassStyleName(static_cast<fenix::BassStyle>(i))
                                : fenix::melodyStyleName(static_cast<fenix::MelodyStyle>(i)),
                           i + 2);

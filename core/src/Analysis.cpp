@@ -30,9 +30,16 @@ int countOutOfScale(const Pattern& p, const Scale& s) {
     return c;
 }
 
+// Notes sharing a start are one chord, not an overlap; a note must end before the next onset.
 bool hasOverlaps(const Pattern& p) {
-    for (size_t i = 0; i + 1 < p.notes.size(); ++i)
-        if (p.notes[i].start + p.notes[i].length > p.notes[i + 1].start) return true;
+    for (size_t i = 0; i < p.notes.size(); ++i) {
+        size_t j = i + 1;
+        while (j < p.notes.size() && p.notes[j].start == p.notes[i].start) {
+            if (p.notes[j].pitch == p.notes[i].pitch) return true;
+            ++j;
+        }
+        if (j < p.notes.size() && p.notes[i].start + p.notes[i].length > p.notes[j].start) return true;
+    }
     return false;
 }
 

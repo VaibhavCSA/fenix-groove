@@ -29,6 +29,7 @@ const SubgenreProfile& subgenreProfile(Subgenre s) {
         {"Future Rave",            Genre::EDM,        0.05, 0.00, 0.05,  0.05, BassStyle::Rolling,     MelodyStyle::Arpeggio},
         {"Electro House",          Genre::EDM,        0.05, 0.00, 0.15,  0.05, BassStyle::Funky,       MelodyStyle::Lead},
         {"Festival EDM",           Genre::EDM,        0.00, 0.00, 0.00,  0.00, BassStyle::Offbeat,     MelodyStyle::Hook},
+        {"UKG / 2-Step",           Genre::EDM,        0.00, 0.00, 0.00,  0.00, BassStyle::Syncopated,  MelodyStyle::Stabs},
     };
     return table[static_cast<int>(s)];
 }
@@ -39,7 +40,7 @@ const char* bassStyleName(BassStyle s) {
 }
 
 const char* melodyStyleName(MelodyStyle s) {
-    static const char* n[] = {"Hook", "Arpeggio", "Lead", "Pluck", "Hypnotic", "Motif", "Call & Response", "Progressive"};
+    static const char* n[] = {"Hook", "Arpeggio", "Lead", "Pluck", "Hypnotic", "Motif", "Call & Response", "Progressive", "Chord Stabs"};
     return n[static_cast<int>(s)];
 }
 
@@ -84,6 +85,8 @@ const std::array<double, 16>& melodyTemplate(MelodyStyle s) {
         {.90, .30, .70, .50, .60, .30, .70, .40, .10, .10, .10, .10, .10, .10, .10, .10},
         // Progressive
         {.70, .30, .70, .30, .70, .30, .70, .30, .70, .30, .70, .30, .70, .30, .70, .30},
+        // Chord Stabs: off-beat organ/piano stabs (each onset becomes a chord)
+        {.10, .05, .70, .10, .05, .10, .25, .60, .05, .05, .65, .15, .05, .15, .35, .45},
     };
     return t[static_cast<int>(s)];
 }

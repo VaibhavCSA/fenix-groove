@@ -66,8 +66,11 @@ GenerationParams FenixGrooveProcessor::readParams() const {
     p.mode = pv(apvts, params::mode) > 0.5f ? Mode::Melody : Mode::Bassline;
     const int style = static_cast<int>(pv(apvts, params::style));
     if (style > 0) {
-        if (p.mode == Mode::Bassline) p.bassStyle = static_cast<BassStyle>(style - 1);
-        else p.melodyStyle = static_cast<MelodyStyle>(style - 1);
+        if (p.mode == Mode::Bassline) {
+            if (style - 1 < static_cast<int>(BassStyle::Count)) p.bassStyle = static_cast<BassStyle>(style - 1);
+        } else {
+            p.melodyStyle = static_cast<MelodyStyle>(style - 1);
+        }
     }
     p.key = static_cast<int>(pv(apvts, params::key));
     p.scale = static_cast<ScaleType>(static_cast<int>(pv(apvts, params::scale)));

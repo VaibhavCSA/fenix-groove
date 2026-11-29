@@ -47,8 +47,9 @@ TEST("spec 6.2: every note stays in the selected scale (all keys x scales x genr
                                   genreProfile(g).name << " key " << key << " scale " << scaleName(p.scale));
                     }
     // and every explicit style
-    for (int st = 0; st < 8; ++st)
+    for (int st = 0; st < static_cast<int>(MelodyStyle::Count); ++st)
         for (Mode m : kModes) {
+            if (m == Mode::Bassline && st >= static_cast<int>(BassStyle::Count)) continue;
             GenerationParams p = base(Genre::Techno, m, 99, 16);
             if (m == Mode::Bassline) p.bassStyle = static_cast<BassStyle>(st);
             else p.melodyStyle = static_cast<MelodyStyle>(st);

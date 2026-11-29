@@ -7,6 +7,7 @@
 
 #include "fenix/Genre.h"
 #include "fenix/Pattern.h"
+#include "fenix/StyleDNA.h"
 #include "fenix/Theory.h"
 
 namespace fenix {
@@ -51,6 +52,7 @@ struct GenerationParams {
     double bpm = 124.0;       // stored in the pattern / MIDI file
     bool allowChromatic = false;  // chromatic approach notes
     FillType fill = FillType::Auto;  // phrase-ending fill (8+ bars also get a lighter mid-phrase fill)
+    StylePtr style;  // Style DNA; empty = genre/subgenre profile (UKG / 2-Step brings its own)
     uint64_t seed = 1;
 };
 

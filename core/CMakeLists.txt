@@ -15,7 +15,8 @@ add_library(fenix_groove_core STATIC
     src/Generator.cpp
     src/MidiFile.cpp
     src/Analysis.cpp
-    src/Editing.cpp)
+    src/Editing.cpp
+    src/StyleDNA.cpp)
 target_include_directories(fenix_groove_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # The plugin is a shared library, so the static core must be position-independent.
 set_target_properties(fenix_groove_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -39,7 +40,8 @@ if(FENIX_BUILD_TESTS)
         tests/test_theory.cpp
         tests/test_generator.cpp
         tests/test_scheduler.cpp
-        tests/test_editing.cpp)
+        tests/test_editing.cpp
+        tests/test_style.cpp)
     target_link_libraries(fenix_groove_tests PRIVATE fenix_groove_core)
     add_test(NAME fenix_groove_tests COMMAND fenix_groove_tests)
 endif()

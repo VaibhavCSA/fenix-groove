@@ -6,6 +6,10 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <sstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -13,6 +17,7 @@
 #include "fenix/Analysis.h"
 #include "fenix/Generator.h"
 #include "fenix/MidiFile.h"
+#include "fenix/StyleDNA.h"
 
 using namespace fenix;
 
@@ -60,14 +65,34 @@ void usage() {
                  "  --density --swing --groove --variation --complexity --humanise --gate --velocity --glide --range (0..1; range 0 = one-note flat line)\n"
                  "  --chromatic   allow chromatic approach notes\n"
                  "  --fill auto|none|run|octavebounce|stutter|dropout|approach|pickup\n"
+                 "  --dna ukg|rollingtechhouse|melodictechnoarp|<file.fgstyle>   Style DNA\n"
+                 "  --learn ref.mid [--save my.fgstyle]   learn a Style DNA from a MIDI clip and use it\n"
                  "  --out file.mid\n";
+}
+
+std::string readText(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) throw std::runtime_error("cannot open " + path);
+    std::ostringstream os;
+    os << f.rdbuf();
+    return os.str();
+}
+
+StylePtr loadDna(const std::string& v) {
+    for (int i = 0; i < static_cast<int>(BuiltinStyle::Count); ++i) {
+        const auto s = builtinStyle(static_cast<BuiltinStyle>(i));
+        if (norm(s->name) == norm(v) || (norm(v) == "ukg" && i == 0)) return s;
+    }
+    StyleDNA d;
+    if (!parseStyle(readText(v), d)) throw std::runtime_error("not a style: " + v);
+    return std::make_shared<const StyleDNA>(d);
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
     GenerationParams p;
-    std::string out;
+    std::string out, learnFrom, saveTo;
     try {
         for (int i = 1; i < argc; ++i) {
             const std::string a = argv[i];
@@ -81,8 +106,8 @@ int main(int argc, char** argv) {
             else if (a == "--mode") p.mode = norm(val()).rfind("mel", 0) == 0 ? Mode::Melody : Mode::Bassline;
             else if (a == "--style") {
                 const std::string s = val();
-                try { p.bassStyle = parseEnum<BassStyle>(s, 8, bassStyleName, "style"); }
-                catch (...) { p.melodyStyle = parseEnum<MelodyStyle>(s, 8, melodyStyleName, "style"); }
+                try { p.bassStyle = parseEnum<BassStyle>(s, static_cast<int>(BassStyle::Count), bassStyleName, "style"); }
+                catch (...) { p.melodyStyle = parseEnum<MelodyStyle>(s, static_cast<int>(MelodyStyle::Count), melodyStyleName, "style"); }
             }
             else if (a == "--key") p.key = parseKey(val());
             else if (a == "--scale") p.scale = parseScale(val());
@@ -103,7 +128,23 @@ int main(int argc, char** argv) {
             else if (a == "--chromatic") p.allowChromatic = true;
             else if (a == "--fill") p.fill = parseEnum<FillType>(val(), static_cast<int>(FillType::Count), fillName, "fill");
             else if (a == "--out") out = val();
+            else if (a == "--dna") p.style = loadDna(val());
+            else if (a == "--learn") learnFrom = val();
+            else if (a == "--save") saveTo = val();
             else throw std::runtime_error("unknown option " + a);
+        }
+        if (!learnFrom.empty()) {
+            const std::string bytes = readText(learnFrom);
+            const MidiImport im = parseMidi(std::vector<uint8_t>(bytes.begin(), bytes.end()));
+            if (!im.ok || im.notes.empty()) throw std::runtime_error("could not read notes from " + learnFrom + ": " + im.error);
+            const StyleDNA d = learnStyle(im.notes, im.ppq, learnFrom);
+            std::cout << "learned style: swing " << d.swing << ", gate " << d.gate << ", "
+                      << (d.melodyStyle == MelodyStyle::Stabs ? "chord stabs" : "single line") << "\n";
+            if (!saveTo.empty()) {
+                std::ofstream(saveTo, std::ios::binary) << serialiseStyle(d);
+                std::cout << "wrote " << saveTo << "\n";
+            }
+            p.style = std::make_shared<const StyleDNA>(d);
         }
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << "\n";
