@@ -19,7 +19,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release        # first run downloads JUCE
 cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure  # engine tests + plugin smoke test
 ```
-Windows needs Visual Studio 2022 with the *Desktop development with C++* workload.
+Windows needs Visual Studio 2022 or newer with the *Desktop development with C++* workload.
 
 ## Status (v0.3)
 Done: spec §2 items 1–4 and 7–13, §5, §6, §7. This includes all generation controls and actions, lock notes/bars, undo/redo, host tempo sync, MIDI drag-and-drop, MIDI and WAV export, and saved state.

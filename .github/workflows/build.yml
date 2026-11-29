@@ -26,7 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Configure (fetches pinned JUCE 8.0.15)
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+        run: cmake -S . -B build -A x64   # newest installed Visual Studio
       - name: Build VST3 + Standalone
         run: cmake --build build --config Release --parallel
       - name: Engine tests + plugin smoke test
