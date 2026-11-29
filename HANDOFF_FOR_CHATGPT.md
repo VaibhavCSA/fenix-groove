@@ -32,7 +32,7 @@ User feedback: "I can't select all the notes and Ctrl+C them into my DAW" and "I
   - On Windows, Ctrl+C also puts the .mid on the system clipboard as a file (CF_HDROP), so it can be pasted wherever files can be pasted (Explorer, the FL browser, a playlist). The internal clipboard is shared between plugin instances.
   - Engine logic lives in `core/Editing.{h,cpp}` (copyNotes, pasteClip, duplicateOffset, extractNotes, normalisePattern), with 5 unit tests.
 - **RANGE knob** (param `range`, default 100% = previous behaviour, so golden hashes are unchanged): 0% gives every note the root (a flat line; only the rhythm moves). At 50% or below, the line fits inside one octave (no octave jumps). It also scales down the generator's octave-jump probability. It's applied as a pitch-only post-pass, so the rhythm is identical at any setting (tested). Locked/edited notes keep their pitch on purpose. CLI: `--range`.
-- Tests: 41/41 engine tests. The plugin smoke test has 34 checks, including Ctrl+A, the selection .mid, Delete, Ctrl+V and RANGE 0 driven through the real editor.
+- Tests: 41/41 engine tests. The plugin smoke test has 34 checks, including Ctrl+A, the selection .mid, Delete, Ctrl+V and RANGE 0 driven through the real editor. **CI run 46236953463: all 6 jobs green** (Windows/macOS builds + pluginval).
 
 ## Open decisions for the planner
 1. **Spec §8+ is missing.** The document was truncated at "Integrated Sam…". This is needed for the sample engine (spec items 5–6) and anything else after §8.
