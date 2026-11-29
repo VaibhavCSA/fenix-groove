@@ -16,7 +16,8 @@
 ## Verified (by Claude, on Linux)
 - 31/31 engine tests (GCC + Clang, ASan/UBSan clean). Covers scale-lock over 285k notes, the cross-platform golden hash, phrase evolution, regenerate semantics, and the scheduler firing every note exactly once for any block size.
 - Plugin smoke test (fake host, 26 checks): audible and finite audio, MIDI-out count = notes × loops, transport stop, odd block sizes, key-change keeps rhythm, undo, locked edits survive regeneration, save/restore exact, MIDI and WAV export, all genre×mode combos, editor renders.
-- **Not verified yet:** Windows/macOS builds, pluginval, and loading in FL Studio/Ableton. Running pluginval locally was blocked by the sandbox, so it runs in CI instead. The first CI run is the real proof.
+- **CI (GitHub Actions, run 46231146375, all green):** engine tests pass on Windows/MSVC, macOS/Apple Clang and Linux/GCC, so golden hashes match and seeds are portable. Windows VST3 + Standalone and macOS universal VST3 + AU + app both build, pass the smoke test, and pass **pluginval at strictness 10** (all 12 test groups). Installable artifacts are published per run.
+- **Not verified yet:** loading in FL Studio / Ableton on Vaibhav's machine (needs a human ear and eyes).
 
 ## Open decisions for the planner
 1. **Spec §8+ is missing.** The document was truncated at "Integrated Sam…". This is needed for the sample engine (spec items 5–6) and anything else after §8.
