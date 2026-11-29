@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include "fenix/Genre.h"
+#include "fenix/StyleDNA.h"
 #include "fenix/Theory.h"
 
 namespace params {
@@ -33,9 +34,31 @@ FENIX_ID(bpm)
 FENIX_ID(seed)
 FENIX_ID(synthLevel)
 FENIX_ID(synthCutoff)
+FENIX_ID(styleDna)
+FENIX_ID(soundSource)
+FENIX_ID(tune)
+FENIX_ID(fine)
+FENIX_ID(release)
+FENIX_ID(sampleRoot)
 #undef FENIX_ID
 
 inline const int kLengths[] = {1, 2, 4, 8, 16, 32};
+inline constexpr int kStyleLearned = 4;     // index of "Learned style" in styleDna
+inline constexpr int kRootLowestMidi = 12;  // sampleRoot index i > 0 -> MIDI note i + 11 (C0)
+
+inline juce::StringArray styleDnaNames() {
+    juce::StringArray s{"Genre default"};
+    for (int i = 0; i < static_cast<int>(fenix::BuiltinStyle::Count); ++i) s.add(fenix::builtinStyle(static_cast<fenix::BuiltinStyle>(i))->name);
+    s.add("Learned style");
+    return s;
+}
+
+inline juce::StringArray rootNames() {
+    juce::StringArray s{"Auto"};
+    static const char* n[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    for (int m = kRootLowestMidi; m < 120; ++m) s.add(juce::String(n[m % 12]) + juce::String(m / 12 - 1));
+    return s;
+}
 
 inline juce::StringArray genreNames() {
     juce::StringArray s;
@@ -102,6 +125,14 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout() {
     l.add(std::make_unique<AudioParameterInt>(ParameterID{seed, 1}, "Seed", 1, 999999, 1));
     knob(synthLevel, "Preview Level", 0.7f);
     knob(synthCutoff, "Preview Tone", 0.45f);
+    // v0.4
+    choice(styleDna, "Style DNA", styleDnaNames(), 0);
+    choice(soundSource, "Sound Source", {"Synth", "Sample"}, 0);
+    l.add(std::make_unique<AudioParameterInt>(ParameterID{tune, 1}, "Sample Tune", -24, 24, 0));
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID{fine, 1}, "Sample Fine", NormalisableRange<float>(-100.0f, 100.0f, 1.0f), 0.0f));
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID{release, 1}, "Sample Release",
+                                                NormalisableRange<float>(5.0f, 2000.0f, 1.0f, 0.35f), 120.0f));
+    choice(sampleRoot, "Sample Root", rootNames(), 0);
     return l;
 }
 

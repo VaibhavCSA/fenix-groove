@@ -2,6 +2,7 @@
 // and checks the things a producer would notice. Exit code 0 = all good.
 //   FenixGrooveSmokeTest [screenshot.png]
 #include <cmath>
+#include <map>
 #include <set>
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -12,6 +13,8 @@
 #include "../Source/PluginProcessor.h"
 #include "fenix/Analysis.h"
 #include "fenix/MidiFile.h"
+#include "fenix/PitchDetect.h"
+#include "fenix/StyleDNA.h"
 
 namespace {
 int failures = 0;
@@ -174,6 +177,186 @@ int main(int argc, char** argv) {
         for (size_t i = 0; rangeRhythm && i < flat.notes.size(); ++i) rangeRhythm = flat.notes[i].start == beforeRange.notes[i].start;
         check(rangeRhythm, "RANGE keeps the rhythm unchanged");
         setParam(*proc, params::range, 1.0f);
+        proc->syncParametersNow();
+    }
+
+    // 10. v0.4 - Style DNA: UKG / 2-Step under EDM moves the knobs and plays chord stabs
+    {
+        // start clean: earlier tests locked bars / notes, and user locks always survive regeneration
+        for (int b : proc->lockedBars()) proc->toggleBarLock(b);
+        auto unlocked = proc->getPattern();
+        for (auto& n : unlocked.notes) n.locked = false;
+        proc->commitEdit(unlocked);
+        setParam(*proc, params::genre, 2.0f);
+        setParam(*proc, params::subgenre, static_cast<float>(fenix::Subgenre::UKG2Step));
+        setParam(*proc, params::mode, 1.0f);
+        setParam(*proc, params::style, 0.0f);
+        proc->syncParametersNow();  // new DNA: knobs move to the style's home
+        proc->syncParametersNow();  // ... and the pattern regenerates with them
+        const auto dna = proc->effectiveStyle();
+        check(dna != nullptr && dna->name == "UKG 2-Step", "UKG / 2-Step subgenre selects the UKG Style DNA");
+        check(std::abs(proc->apvts.getRawParameterValue(params::swing)->load() - 0.65f) < 0.01f, "UKG sets SWING to its shuffle (65%)");
+        const auto ukg = proc->getPattern();
+        std::map<int, int> voices;
+        for (const auto& n : ukg.notes)
+            if (!n.locked) ++voices[n.start];  // an earlier test locked one edited note
+        int chords = 0;
+        for (const auto& [st, v] : voices) chords += v >= 3;
+        check(!voices.empty() && chords == static_cast<int>(voices.size()), "UKG melody = chord stabs (3-4 notes per hit)");
+        check(!fenix::hasOverlaps(ukg), "stab voices are not truncated or overlapping");
+
+        // chords leave the plugin as simultaneous MIDI notes and sound (poly engine)
+        proc->internalPlaying.store(true);
+        juce::AudioBuffer<float> buf(2, 512);
+        juce::MidiBuffer midi;
+        int maxStack = 0;
+        float peak = 0.0f;
+        for (int i = 0; i < static_cast<int>(4.0 * 48000 / 512); ++i) {
+            midi.clear();
+            proc->processBlock(buf, midi);
+            std::map<int, int> at;
+            for (const auto m : midi)
+                if (m.getMessage().isNoteOn()) maxStack = juce::jmax(maxStack, ++at[m.samplePosition]);
+            peak = juce::jmax(peak, buf.getMagnitude(0, 512));
+        }
+        check(maxStack >= 3, "chord notes go out on the same sample (" + juce::String(maxStack) + " at once)");
+        check(peak > 0.01f && peak < 1.0f, "chords are audible and do not clip (peak " + juce::String(peak, 3) + ")");
+
+        setParam(*proc, params::styleDna, 2.0f);  // Rolling Tech House
+        proc->syncParametersNow();
+        check(proc->effectiveStyle() != nullptr && proc->effectiveStyle()->name == "Rolling Tech House", "STYLE DNA picks a built-in style");
+        setParam(*proc, params::styleDna, 0.0f);
+        proc->syncParametersNow();
+        proc->syncParametersNow();
+
+        // Learn a style from a MIDI clip (here: the UKG stabs we just made)
+        const auto ref = proc->writeTempMidi(ukg, "reference");
+        juce::String msg;
+        const bool learnedOk = proc->learnStyleFromMidi(ref, msg);
+        check(learnedOk, "learn a style from a .mid: " + msg);
+        check(static_cast<int>(proc->apvts.getRawParameterValue(params::styleDna)->load()) == params::kStyleLearned,
+              "learning switches STYLE DNA to the learned style");
+        const auto learned = proc->learnedStyle();
+        check(learned != nullptr && learned->melodyStyle == fenix::MelodyStyle::Stabs, "learned style recognises chord stabs");
+        check(FenixGrooveProcessor::styleLibrary().getChildFile(ref.getFileNameWithoutExtension() + ".fgstyle").existsAsFile(),
+              "learned style is saved to the style library");
+        proc->syncParametersNow();
+        proc->syncParametersNow();
+        const auto fromLearned = proc->getPattern();
+        check(!fromLearned.notes.empty() && learned != nullptr && fenix::referenceSimilarity(fromLearned, *learned) <= fenix::kMaxReferenceSimilarity,
+              "patterns from a learned style never copy the reference");
+    }
+
+    // 11. v0.4 - SOUND panel: load a one-shot, detect its root, play it at the right pitch
+    {
+        const auto wavFile = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("fenix_a440.wav");
+        {
+            juce::AudioBuffer<float> tone(1, 44100 * 3);
+            for (int i = 0; i < tone.getNumSamples(); ++i)
+                tone.setSample(0, i, 0.5f * static_cast<float>(std::sin(2.0 * juce::MathConstants<double>::pi * 440.0 * i / 44100.0)));
+            wavFile.deleteFile();
+            std::unique_ptr<juce::OutputStream> os = std::make_unique<juce::FileOutputStream>(wavFile);
+            auto w = juce::WavAudioFormat().createWriterFor(os, juce::AudioFormatWriterOptions{}.withSampleRate(44100.0).withNumChannels(1).withBitsPerSample(16));
+            w->writeFromAudioSampleBuffer(tone, 0, tone.getNumSamples());
+        }
+        juce::String msg;
+        const bool loadedOk = proc->loadSample(wavFile, msg);
+        check(loadedOk, "load a WAV one-shot: " + msg);
+        const auto si = proc->sampleInfo();
+        check(si.loaded && si.pitch.ok && si.pitch.note == 69 && std::abs(si.pitch.cents) < 5.0, "detects the sample's root key (A4)");
+        check(proc->apvts.getRawParameterValue(params::soundSource)->load() > 0.5f, "loading a sample switches SOUND to SAMPLE");
+
+        // one long A5 note: the A4 sample must play an octave up (880 Hz), at host rate 48 kHz
+        auto playedNote = [&] {
+            juce::AudioBuffer<float> buf(2, 512);
+            juce::MidiBuffer midi;
+            std::vector<float> cap;
+            proc->internalPlaying.store(false);  // stop, let the release ring out, start again
+            for (int i = 0; i < 40; ++i) midi.clear(), proc->processBlock(buf, midi);
+            proc->internalPlaying.store(true);
+            for (int i = 0; i < static_cast<int>(3.0 * 48000 / 512); ++i) {
+                midi.clear();
+                proc->processBlock(buf, midi);
+                cap.insert(cap.end(), buf.getReadPointer(0), buf.getReadPointer(0) + 512);
+            }
+            // start at the first note-on in the capture (it may begin in the gap between loops)
+            size_t first = 0;
+            while (first + 1 < cap.size() && std::abs(cap[first]) < 0.02f) ++first;
+            return fenix::detectPitch(cap.data() + first, static_cast<int>(cap.size() - first), 48000.0);
+        };
+        setParam(*proc, params::styleDna, 0.0f);
+        setParam(*proc, params::length, 0.0f);  // 1 bar
+        proc->syncParametersNow();
+        proc->syncParametersNow();
+        fenix::Pattern one = proc->getPattern();
+        one.notes.clear();
+        fenix::Note n;
+        n.pitch = 81, n.start = 0, n.length = one.lengthTicks(), n.velocity = 110, n.step = 0;
+        one.notes.push_back(n);
+        proc->commitEdit(one);
+        auto heard = playedNote();
+        check(heard.ok && heard.note == 81 && std::abs(heard.cents) < 10.0,
+              "A4 sample played on A5 sounds at A5 (" + juce::String(fenix::noteName(heard.note)) + " " + juce::String(heard.cents, 1) + " c)");
+        setParam(*proc, params::tune, -12.0f);
+        heard = playedNote();
+        check(heard.ok && heard.note == 69, "TUNE -12 drops it an octave (" + juce::String(fenix::noteName(heard.note)) + ")");
+        setParam(*proc, params::tune, 0.0f);
+        setParam(*proc, params::sampleRoot, static_cast<float>(57 - params::kRootLowestMidi + 1));  // tell it the sample is A3
+        heard = playedNote();
+        check(heard.ok && heard.note == 93, "ROOT override retunes the sampler (" + juce::String(fenix::noteName(heard.note)) + ")");
+        setParam(*proc, params::sampleRoot, 0.0f);
+
+        {  // editing while a note sounds must not leave it stuck in the DAW
+            juce::AudioBuffer<float> buf(2, 512);
+            juce::MidiBuffer midi;
+            std::map<int, int> open;
+            auto play = [&](int blocks) {
+                for (int i = 0; i < blocks; ++i) {
+                    midi.clear();
+                    proc->processBlock(buf, midi);
+                    for (const auto m : midi) {
+                        const auto msg = m.getMessage();
+                        if (msg.isNoteOn()) ++open[msg.getNoteNumber()];
+                        else if (msg.isNoteOff() && open[msg.getNoteNumber()] > 0) --open[msg.getNoteNumber()];
+                    }
+                }
+            };
+            play(static_cast<int>(2.2 * 48000 / 512));  // > 1 loop: the A5 note is now held
+            const bool held = open[81] > 0;
+            fenix::Pattern other = one;
+            other.notes[0].pitch = 70;
+            proc->commitEdit(other);  // swap the pattern under the sounding note
+            play(static_cast<int>(4.0 * 48000 / 512));
+            check(held && open[81] == 0, "editing while a note sounds sends its note-off (no stuck notes)");
+            proc->commitEdit(one);
+        }
+
+        const auto wav2 = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("fenix_sample_export.wav");
+        check(proc->exportWav(wav2), "Export WAV renders with the sample");
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        if (std::unique_ptr<juce::AudioFormatReader> rd{fm.createReaderFor(wav2)}) {
+            juce::AudioBuffer<float> b(2, static_cast<int>(rd->lengthInSamples));
+            rd->read(&b, 0, b.getNumSamples(), 0, true, true);
+            const auto p = fenix::detectPitch(b.getReadPointer(0), b.getNumSamples(), rd->sampleRate);
+            check(p.ok && p.note == 81, "exported WAV is the sample at the played pitch");
+        } else {
+            check(false, "sample WAV export can be read back");
+        }
+
+        // state: learned style + sample path come back with the session
+        juce::MemoryBlock st;
+        proc->getStateInformation(st);
+        auto proc3 = std::make_unique<FenixGrooveProcessor>();
+        proc3->setStateInformation(st.getData(), static_cast<int>(st.getSize()));
+        check(proc3->learnedStyle() != nullptr && proc3->sampleInfo().loaded && proc3->sampleInfo().pitch.note == 69,
+              "save/restore keeps the learned style and the loaded sample");
+        check(fenix::patternHash(proc3->getPattern()) == fenix::patternHash(proc->getPattern()), "restore keeps the pattern exactly");
+
+        // back to defaults for the screenshot
+        proc->clearSample();
+        proc->internalPlaying.store(false);
+        setParam(*proc, params::subgenre, 0.0f);
         proc->syncParametersNow();
     }
 

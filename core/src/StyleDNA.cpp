@@ -167,7 +167,8 @@ StyleDNA learnStyle(const std::vector<Note>& notesIn, int ppq, const std::string
         if (o.voices >= 2) ++chordOnsets;
         voiceSum += o.voices;
     }
-    for (double& h : hist) h = std::clamp(h / bars, 0.02, 0.98);
+    // keep a little freedom on every step: a learned style is a feel, not a fixed rhythm
+    for (double& h : hist) h = std::clamp(h / bars, 0.05, 0.95);
     d.bassTemplate = hist;
     d.melodyTemplate = hist;
     d.density = 0.5;  // density 0.5 reproduces the template as measured

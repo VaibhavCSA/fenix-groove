@@ -82,6 +82,9 @@ public:
         if (!amp.isActive()) active = false;
     }
 
+    bool busy() const { return active || amp.isActive(); }
+    bool holding() const { return holdForLegato; }
+
 private:
     static float midiToHz(int pitch) { return 440.0f * std::pow(2.0f, (static_cast<float>(pitch) - 69.0f) / 12.0f); }
     static double polyBlep(double t, double dt) {

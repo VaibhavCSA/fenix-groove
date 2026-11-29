@@ -585,16 +585,28 @@ Pattern generateWithSeeds(const GenerationParams& params, const Seeds& seeds) {
     Ctx c(params);
     Pattern p = buildPattern(c, seeds);
     applyRange(p, c);
-    // Learned styles: take the feel, never the notes. If a bar comes out too close to the
-    // reference, re-draw the pitch stream (and then the rhythm) deterministically.
+    // Learned styles: take the feel, never the notes. If any bar comes out too close to a
+    // reference bar, re-draw (new pitch, then rhythm seeds) and loosen the learned rhythm a
+    // little more each time, so even a one-bar loop reference can't be reproduced.
     if (c.dna && !c.dna->reference.empty()) {
-        Seeds s = seeds;
-        for (int attempt = 1; attempt <= 12 && referenceSimilarity(p, *c.dna) > kMaxReferenceSimilarity; ++attempt) {
+        double sim = referenceSimilarity(p, *c.dna);
+        Pattern best = p;
+        double bestSim = sim;
+        const auto learnedProb = c.prob;
+        for (int attempt = 1; attempt <= 12 && sim > kMaxReferenceSimilarity; ++attempt) {
+            Seeds s = seeds;
             s.pitch = deriveSeed(seeds.pitch, kSaltOriginal + static_cast<uint64_t>(attempt));
-            if (attempt > 6) s.rhythm = deriveSeed(seeds.rhythm, kSaltOriginal + static_cast<uint64_t>(attempt));
+            if (attempt > 2) {
+                s.rhythm = deriveSeed(seeds.rhythm, kSaltOriginal + static_cast<uint64_t>(attempt));
+                const double loosen = std::min(0.7, 0.12 * (attempt - 2));
+                for (size_t i = 0; i < c.prob.size(); ++i) c.prob[i] = learnedProb[i] * (1.0 - loosen) + 0.5 * loosen;
+            }
             p = buildPattern(c, s);
             applyRange(p, c);
+            sim = referenceSimilarity(p, *c.dna);
+            if (sim < bestSim) best = p, bestSim = sim;
         }
+        p = std::move(best);
     }
     return p;
 }

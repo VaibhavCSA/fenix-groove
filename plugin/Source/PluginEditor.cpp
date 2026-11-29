@@ -31,12 +31,143 @@ void DragMidiTile::mouseDrag(const juce::MouseEvent& e) {
 }
 
 // ---------------------------------------------------------------------------
+namespace {
+bool isAudioFile(const juce::File& f) { return f.hasFileExtension("wav;aif;aiff;flac;ogg"); }
+bool isStyleSource(const juce::File& f) { return f.hasFileExtension("mid;midi;fgstyle"); }
+}  // namespace
+
+void SampleDropZone::paint(juce::Graphics& g) {
+    auto r = getLocalBounds().toFloat().reduced(1.0f);
+    g.setColour(hover ? accent.withAlpha(0.2f) : bg.brighter(0.04f));
+    g.fillRoundedRectangle(r, 6.0f);
+    const auto si = proc.sampleInfo();
+    if (!si.loaded) {
+        g.setColour(hover ? accent : textDim);
+        const float dashes[] = {5.0f, 4.0f};
+        juce::Path p;
+        p.addRoundedRectangle(r, 6.0f);
+        juce::Path d;
+        juce::PathStrokeType(1.2f).createDashedStroke(d, p, dashes, 2);
+        g.fillPath(d);
+        g.setFont(juce::FontOptions(12.0f, juce::Font::bold));
+        g.drawFittedText("DROP A ONE-SHOT HERE\n(WAV / AIFF)  or click to browse", getLocalBounds(), juce::Justification::centred, 2);
+        return;
+    }
+    // waveform
+    const auto wave = r.reduced(6.0f, 16.0f).withTrimmedTop(4.0f);
+    g.setColour(accent.withAlpha(0.75f));
+    const int n = static_cast<int>(si.peaks.size());
+    for (int i = 0; i < n; ++i) {
+        const float x = wave.getX() + wave.getWidth() * i / static_cast<float>(n);
+        const float h = juce::jmax(1.0f, si.peaks[static_cast<size_t>(i)] * wave.getHeight());
+        g.fillRect(x, wave.getCentreY() - h * 0.5f, juce::jmax(1.0f, wave.getWidth() / n), h);
+    }
+    g.setColour(accent);
+    g.drawRoundedRectangle(r, 6.0f, 1.0f);
+    g.setColour(text);
+    g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
+    g.drawText(si.file.getFileName(), r.reduced(8.0f, 2.0f).removeFromTop(16.0f), juce::Justification::centredLeft, true);
+    g.setColour(textDim);
+    g.setFont(juce::FontOptions(10.0f));
+    g.drawText(juce::String(si.seconds, 2) + " s  |  right-click: clear", r.reduced(8.0f, 2.0f).removeFromBottom(14.0f),
+               juce::Justification::centredRight);
+}
+
+void SampleDropZone::mouseUp(const juce::MouseEvent& e) {
+    if (e.mods.isPopupMenu()) {
+        juce::PopupMenu m;
+        m.addItem(1, "Clear sample (back to the synth)", proc.sampleInfo().loaded);
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this), [this](int r) {
+            if (r == 1) proc.clearSample();
+        });
+        return;
+    }
+    chooser = std::make_unique<juce::FileChooser>("Load a one-shot sample", juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.ogg");
+    chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                         [this](const juce::FileChooser& fc) {
+                             if (fc.getResult().existsAsFile()) load(fc.getResult());
+                         });
+}
+
+bool SampleDropZone::isInterestedInFileDrag(const juce::StringArray& files) { return files.size() == 1 && isAudioFile(juce::File(files[0])); }
+
+void SampleDropZone::filesDropped(const juce::StringArray& files, int, int) {
+    hover = false;
+    if (!files.isEmpty()) load(juce::File(files[0]));
+}
+
+void SampleDropZone::load(const juce::File& f) {
+    juce::String msg;
+    proc.loadSample(f, msg);
+    if (onMessage) onMessage(msg);
+    repaint();
+}
+
+void LearnStyleTile::paint(juce::Graphics& g) {
+    auto r = getLocalBounds().toFloat().reduced(1.0f);
+    g.setColour(hover ? accent2.withAlpha(0.25f) : panelHi);
+    g.fillRoundedRectangle(r, 6.0f);
+    g.setColour(accent2);
+    g.drawRoundedRectangle(r, 6.0f, 1.5f);
+    g.setColour(text);
+    g.setFont(juce::FontOptions(12.0f, juce::Font::bold));
+    const auto l = proc.learnedStyle();
+    g.drawFittedText(l ? "LEARNED:\n" + juce::String(l->name) : juce::String("LEARN A STYLE\ndrop a .mid"), getLocalBounds().reduced(6, 2),
+                     juce::Justification::centred, 2);
+}
+
+void LearnStyleTile::mouseUp(const juce::MouseEvent& e) {
+    if (e.mods.isPopupMenu()) {
+        juce::PopupMenu m;
+        const auto files = FenixGrooveProcessor::savedStyles();
+        for (int i = 0; i < files.size(); ++i) m.addItem(100 + i, files[i].getFileNameWithoutExtension());
+        if (files.isEmpty()) m.addItem(1, "(no saved styles yet - drop a .mid here)", false);
+        m.addSeparator();
+        m.addItem(2, "Show style folder");
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this), [this, files](int r) {
+            if (r == 2) {
+                FenixGrooveProcessor::styleLibrary().createDirectory();
+                FenixGrooveProcessor::styleLibrary().revealToUser();
+            } else if (r >= 100 && r - 100 < files.size()) {
+                load(files[r - 100]);
+            }
+        });
+        return;
+    }
+    chooser = std::make_unique<juce::FileChooser>("Learn a style from a MIDI clip", juce::File(), "*.mid;*.midi;*.fgstyle");
+    chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                         [this](const juce::FileChooser& fc) {
+                             if (fc.getResult().existsAsFile()) load(fc.getResult());
+                         });
+}
+
+bool LearnStyleTile::isInterestedInFileDrag(const juce::StringArray& files) { return files.size() == 1 && isStyleSource(juce::File(files[0])); }
+
+void LearnStyleTile::filesDropped(const juce::StringArray& files, int, int) {
+    hover = false;
+    if (!files.isEmpty()) load(juce::File(files[0]));
+}
+
+void LearnStyleTile::load(const juce::File& f) {
+    juce::String msg;
+    if (f.hasFileExtension("fgstyle")) proc.loadStyleFile(f, msg);
+    else proc.learnStyleFromMidi(f, msg);
+    if (onMessage) onMessage(msg);
+    repaint();
+}
+
+// ---------------------------------------------------------------------------
 FenixGrooveEditor::FenixGrooveEditor(FenixGrooveProcessor& p)
-    : AudioProcessorEditor(&p), proc(p), dragTile(p), roll(p) {
+    : AudioProcessorEditor(&p), proc(p), dropZone(p), learnTile(p), dragTile(p), roll(p) {
     setLookAndFeel(&lnf);
 
     setupChoice(genre, params::genre, "GENRE");
     setupChoice(subgenre, params::subgenre, "SUBGENRE");
+    setupChoice(styleDna, params::styleDna, "STYLE DNA");
+    styleDna.box.setTooltip("A style's rhythm map, drum pattern, pitch habits and chords. Picking one moves the knobs to "
+                            "where that style lives; UKG / 2-Step under EDM uses the UKG DNA automatically.");
+    setupChoice(sampleRoot, params::sampleRoot, "ROOT");
+    sampleRoot.box.setTooltip("The note your sample is in. Auto uses the detected pitch (and corrects its cents).");
     setupChoice(mode, params::mode, "MODE");
     setupChoice(style, params::style, "STYLE");
     setupChoice(key, params::key, "KEY");
@@ -58,6 +189,14 @@ FenixGrooveEditor::FenixGrooveEditor(FenixGrooveProcessor& p)
     setupKnob(glide, params::glide, "GLIDE");
     setupKnob(level, params::synthLevel, "LEVEL");
     setupKnob(tone, params::synthCutoff, "TONE");
+    setupKnob(tune, params::tune, "TUNE");
+    setupKnob(fine, params::fine, "FINE");
+    setupKnob(release, params::release, "RELEASE");
+    tune.slider.setTextValueSuffix(" st");
+    fine.slider.setTextValueSuffix(" c");
+    release.slider.setTextValueSuffix(" ms");
+    tune.slider.setTooltip("Shift the sample in semitones");
+    fine.slider.setTooltip("Fine-tune the sample in cents");
     setupKnob(octave, params::octave, "OCTAVE");
     setupKnob(seed, params::seed, "SEED");
     setupKnob(bpm, params::bpm, "BPM");
@@ -106,7 +245,7 @@ FenixGrooveEditor::FenixGrooveEditor(FenixGrooveProcessor& p)
     status.setFont(juce::FontOptions(13.0f));
     defaultHint = "Ctrl+A: select all  |  Drag empty grid: box-select  |  Shift-click: add to selection  |  "
                   "Ctrl+C / X / V / D: copy, cut, paste, duplicate  |  Drag notes OUT of the window: drop into DAW  |  "
-                  "Arrows: move  |  L: lock  |  Double-click: add/delete  |  Space: play";
+                  "Arrows: move  |  L: lock  |  Double-click: add/delete  |  Space: play  |  Drop a .mid on LEARN A STYLE";
     hint.setText(defaultHint, juce::dontSendNotification);
     roll.onMessage = [this](const juce::String& m) { flash(m); };
     dragTile.source = [this] { return roll.exportPattern(); };
@@ -114,13 +253,43 @@ FenixGrooveEditor::FenixGrooveEditor(FenixGrooveProcessor& p)
     hint.setColour(juce::Label::textColourId, textDim);
     hint.setFont(juce::FontOptions(11.0f));
     for (auto* l : {&transposeLabel, &status, &hint}) addAndMakeVisible(*l);
+
+    // SOUND panel
+    soundTitle.setText("SOUND", juce::dontSendNotification);
+    soundTitle.setFont(juce::FontOptions(12.0f, juce::Font::bold));
+    soundTitle.setColour(juce::Label::textColourId, accent);
+    sampleInfoLabel.setFont(juce::FontOptions(12.0f));
+    sampleInfoLabel.setColour(juce::Label::textColourId, text);
+    sampleInfoLabel.setJustificationType(juce::Justification::topLeft);
+    for (auto* b : {&synthBtn, &sampleBtn}) {
+        b->setClickingTogglesState(false);
+        b->setColour(juce::TextButton::buttonOnColourId, accent);
+        b->setColour(juce::TextButton::textColourOnId, juce::Colours::black);
+        addAndMakeVisible(*b);
+    }
+    synthBtn.onClick = [this] {
+        auto* prm = proc.apvts.getParameter(params::soundSource);
+        prm->setValueNotifyingHost(0.0f);
+    };
+    sampleBtn.onClick = [this] {
+        if (!proc.sampleInfo().loaded) return flash("Drop a WAV / AIFF one-shot on the SOUND panel first");
+        proc.apvts.getParameter(params::soundSource)->setValueNotifyingHost(1.0f);
+    };
+    for (auto* l : {&soundTitle, &sampleInfoLabel}) addAndMakeVisible(*l);
+    dropZone.onMessage = [this](const juce::String& m) { flash(m); refreshSoundPanel(); };
+    learnTile.onMessage = [this](const juce::String& m) { flash(m); };
+    learnTile.setTooltip("Drop a reference .mid (or click). FEN!X learns its rhythm, swing, articulation and chord habits; "
+                         "new patterns take the feel, never the notes. Right-click: your saved styles.");
+    addAndMakeVisible(dropZone);
+    addAndMakeVisible(learnTile);
     addAndMakeVisible(dragTile);
     addAndMakeVisible(roll);
 
     populateStyles();
     status.setText(proc.describe(), juce::dontSendNotification);
     setWantsKeyboardFocus(true);
-    setSize(1240, 760);
+    refreshSoundPanel();
+    setSize(1280, 900);
     startTimerHz(10);
 }
 
@@ -189,10 +358,55 @@ void FenixGrooveEditor::timerCallback() {
         hint.setColour(juce::Label::textColourId, textDim);
         hint.setText(defaultHint, juce::dontSendNotification);
     }
+    refreshSoundPanel();
     if (roll.selectionSize() != lastSelCount) {
         lastSelCount = roll.selectionSize();
         dragTile.repaint();
     }
+}
+
+void FenixGrooveEditor::refreshSoundPanel() {
+    const bool useSample = proc.apvts.getRawParameterValue(params::soundSource)->load() > 0.5f;
+    synthBtn.setToggleState(!useSample, juce::dontSendNotification);
+    sampleBtn.setToggleState(useSample, juce::dontSendNotification);
+    for (auto* k : {&tune, &fine, &release}) k->slider.setEnabled(useSample);
+    sampleRoot.box.setEnabled(useSample);
+    tone.slider.setEnabled(!useSample);
+
+    const auto si = proc.sampleInfo();
+    const auto& r = si.pitch;
+    juce::String rootText = "Auto";
+    if (si.loaded && r.ok) rootText = "Auto (" + juce::String(fenix::noteName(r.note)) + ")";
+    if (rootText != lastRootText) {
+        lastRootText = rootText;
+        sampleRoot.box.changeItemText(1, rootText);
+        if (sampleRoot.box.getSelectedId() == 1) sampleRoot.box.setText(rootText, juce::dontSendNotification);
+    }
+    const auto l = proc.learnedStyle();
+    const juce::String lt = l ? "Learned: " + juce::String(l->name) : juce::String("Learned style (drop a .mid)");
+    if (lt != lastLearnedText) {
+        lastLearnedText = lt;
+        styleDna.box.changeItemText(params::kStyleLearned + 1, lt);
+        if (styleDna.box.getSelectedId() == params::kStyleLearned + 1) styleDna.box.setText(lt, juce::dontSendNotification);
+        learnTile.repaint();
+    }
+
+    if (proc.sampleVersion.load() == seenSampleVersion) return;
+    seenSampleVersion = proc.sampleVersion.load();
+    juce::String t;
+    if (!si.loaded) {
+        t = "Built-in synth. Drop a one-shot to play the pattern with your own sound - FEN!X finds its key.";
+    } else if (!r.ok) {
+        t = "No clear pitch found (drum or noise?). Set ROOT by hand.";
+    } else {
+        const auto conf = juce::String(juce::roundToInt(r.confidence * 100)) + "%";
+        t = r.isChord ? "Detected chord " + juce::String(r.chordName) + "  |  root " + fenix::noteName(r.note) + "  |  confidence " + conf
+                      : "Detected root " + juce::String(fenix::noteName(r.note)) + "  " + (r.cents >= 0 ? "+" : "") +
+                            juce::String(r.cents, 0) + " cents  |  " + juce::String(r.hz, 1) + " Hz  |  confidence " + conf;
+        if (r.confidence < 0.4) t += "\nLow confidence - check ROOT by ear.";
+    }
+    sampleInfoLabel.setText(t, juce::dontSendNotification);
+    dropZone.repaint();
 }
 
 void FenixGrooveEditor::flash(const juce::String& message) {
@@ -205,7 +419,7 @@ void FenixGrooveEditor::exportFile(bool wav) {
     const auto pat = proc.getPattern();
     const auto ext = wav ? juce::String(".wav") : juce::String(".mid");
     auto start = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("FENIX GROOVE" + ext);
-    chooser = std::make_unique<juce::FileChooser>(wav ? "Export WAV (preview synth)" : "Export MIDI", start, "*" + ext);
+    chooser = std::make_unique<juce::FileChooser>(wav ? "Export WAV (preview sound)" : "Export MIDI", start, "*" + ext);
     chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
                              juce::FileBrowserComponent::warnAboutOverwriting,
                          [this, wav, ext](const juce::FileChooser& fc) {
@@ -245,7 +459,11 @@ void FenixGrooveEditor::paint(juce::Graphics& g) {
 
     g.setColour(panel);
     g.fillRoundedRectangle(juce::Rectangle<float>(12.0f, 58.0f, getWidth() - 24.0f, 64.0f), 8.0f);
-    g.fillRoundedRectangle(juce::Rectangle<float>(12.0f, 128.0f, getWidth() - 24.0f, 104.0f), 8.0f);
+    g.fillRoundedRectangle(juce::Rectangle<float>(12.0f, 128.0f, 500.0f, 222.0f), 8.0f);   // groove knobs
+    g.fillRoundedRectangle(juce::Rectangle<float>(518.0f, 128.0f, 186.0f, 222.0f), 8.0f);  // output
+    g.fillRoundedRectangle(juce::Rectangle<float>(710.0f, 128.0f, getWidth() - 722.0f, 222.0f), 8.0f);  // SOUND
+    g.setColour(accent.withAlpha(0.5f));
+    g.drawRoundedRectangle(juce::Rectangle<float>(710.0f, 128.0f, getWidth() - 722.0f, 222.0f), 8.0f, 1.0f);
 }
 
 void FenixGrooveEditor::resized() {
@@ -261,67 +479,99 @@ void FenixGrooveEditor::resized() {
         l.setBounds(col.removeFromTop(18));
         c.setBounds(col.removeFromTop(28));
     };
-    place(row1, genre.label, genre.box, 110);
-    place(row1, subgenre.label, subgenre.box, 160);
-    place(row1, mode.label, mode.box, 95);
-    place(row1, style.label, style.box, 140);
-    place(row1, key.label, key.box, 85);
-    place(row1, scale.label, scale.box, 135);
-    place(row1, length.label, length.box, 85);
-    place(row1, octave.label, octave.slider, 88);
-    place(row1, seed.label, seed.slider, 112);
+    place(row1, genre.label, genre.box, 100);
+    place(row1, subgenre.label, subgenre.box, 140);
+    place(row1, styleDna.label, styleDna.box, 160);
+    place(row1, mode.label, mode.box, 85);
+    place(row1, style.label, style.box, 125);
+    place(row1, key.label, key.box, 70);
+    place(row1, scale.label, scale.box, 120);
+    place(row1, length.label, length.box, 75);
+    place(row1, octave.label, octave.slider, 84);
+    place(row1, seed.label, seed.slider, 104);
     octave.label.setJustificationType(juce::Justification::centredLeft);
     seed.label.setJustificationType(juce::Justification::centredLeft);
-    auto toggles = row1.removeFromLeft(130);
+    auto toggles = row1;
     syncBpm.setBounds(toggles.removeFromTop(28));
     chromatic.setBounds(toggles.removeFromTop(28));
 
-    // Row 2: knobs + BPM
-    auto row2 = juce::Rectangle<int>(20, 132, getWidth() - 40, 96);
-    for (auto* k : {&density, &swing, &groove, &variation, &complexity, &range, &humanise, &gate, &velocity, &glide}) {
-        auto col = row2.removeFromLeft(78);
-        k->label.setBounds(col.removeFromTop(16));
-        k->slider.setBounds(col);
+    // Row 2a: groove knobs, 5 x 2
+    {
+        auto grid = juce::Rectangle<int>(20, 134, 484, 210);
+        Knob* ks[] = {&density, &swing, &groove, &variation, &complexity, &range, &humanise, &gate, &velocity, &glide};
+        for (int i = 0; i < 10; ++i) {
+            auto cell = juce::Rectangle<int>(grid.getX() + (i % 5) * 97, grid.getY() + (i / 5) * 105, 92, 100);
+            ks[i]->label.setBounds(cell.removeFromTop(16));
+            ks[i]->slider.setBounds(cell);
+        }
     }
-    row2.removeFromLeft(18);
-    for (auto* k : {&level, &tone}) {
-        auto col = row2.removeFromLeft(70);
-        k->label.setBounds(col.removeFromTop(16));
-        k->slider.setBounds(col);
+    // Row 2b: output - level / tone, bpm, fill
+    {
+        auto col = juce::Rectangle<int>(526, 134, 170, 210);
+        auto top = col.removeFromTop(100);
+        for (auto* k : {&level, &tone}) {
+            auto c = top.removeFromLeft(85);
+            k->label.setBounds(c.removeFromTop(16));
+            k->slider.setBounds(c);
+        }
+        col.removeFromTop(5);
+        auto b = col.removeFromLeft(80);
+        bpm.label.setBounds(b.removeFromTop(16));
+        bpm.slider.setBounds(b);
+        col.removeFromLeft(6);
+        col.removeFromTop(22);
+        fill.label.setBounds(col.removeFromTop(18));
+        fill.box.setBounds(col.removeFromTop(28));
     }
-    row2.removeFromLeft(14);
-    auto bpmCol = row2.removeFromLeft(84);
-    bpm.label.setBounds(bpmCol.removeFromTop(16));
-    bpm.slider.setBounds(bpmCol);
-    row2.removeFromLeft(16);
-    auto fillCol = row2.removeFromLeft(140).withTrimmedTop(18);
-    fill.label.setBounds(fillCol.removeFromTop(18));
-    fill.box.setBounds(fillCol.removeFromTop(28));
+    // Row 2c: SOUND panel
+    {
+        auto p = juce::Rectangle<int>(720, 134, getWidth() - 742, 210);
+        auto left = p.removeFromLeft(juce::jmax(250, p.getWidth() - 262));
+        p.removeFromLeft(12);
+        auto head = left.removeFromTop(26);
+        soundTitle.setBounds(head.removeFromLeft(60));
+        synthBtn.setBounds(head.removeFromLeft(80).reduced(2, 1));
+        sampleBtn.setBounds(head.removeFromLeft(80).reduced(2, 1));
+        left.removeFromTop(6);
+        dropZone.setBounds(left.removeFromTop(118));
+        left.removeFromTop(4);
+        sampleInfoLabel.setBounds(left);
+        sampleRoot.label.setBounds(p.removeFromTop(18));
+        sampleRoot.box.setBounds(p.removeFromTop(28).withWidth(150));
+        p.removeFromTop(10);
+        for (auto* k : {&tune, &fine, &release}) {
+            auto c = p.removeFromLeft(84);
+            k->label.setBounds(c.removeFromTop(16));
+            k->slider.setBounds(c.removeFromTop(96));
+        }
+    }
 
     // Row 3: actions
-    auto row3 = juce::Rectangle<int>(12, 242, getWidth() - 24, 44);
+    auto row3 = juce::Rectangle<int>(12, 358, getWidth() - 24, 48);
     auto btn = [&](juce::Component& c, int w) {
         c.setBounds(row3.removeFromLeft(w).reduced(0, 4));
         row3.removeFromLeft(6);
     };
-    btn(generateBtn, 130);
-    btn(variationBtn, 105);
-    btn(rhythmBtn, 110);
-    btn(pitchBtn, 105);
-    auto tr = row3.removeFromLeft(120);
+    btn(generateBtn, 120);
+    btn(variationBtn, 95);
+    btn(rhythmBtn, 100);
+    btn(pitchBtn, 95);
+    auto tr = row3.removeFromLeft(110);
     transposeLabel.setBounds(tr.removeFromTop(12));
-    downBtn.setBounds(tr.removeFromLeft(58).reduced(2, 2));
+    downBtn.setBounds(tr.removeFromLeft(54).reduced(2, 2));
     upBtn.setBounds(tr.reduced(2, 2));
-    row3.removeFromLeft(10);
-    btn(undoBtn, 70);
-    btn(redoBtn, 70);
-    btn(playBtn, 80);
-    btn(midiBtn, 110);
-    btn(wavBtn, 105);
-    dragTile.setBounds(row3.reduced(0, 0));
+    row3.removeFromLeft(8);
+    btn(undoBtn, 60);
+    btn(redoBtn, 60);
+    btn(playBtn, 70);
+    btn(midiBtn, 100);
+    btn(wavBtn, 95);
+    learnTile.setBounds(row3.removeFromLeft(row3.getWidth() / 2 - 3).reduced(0, 2));
+    row3.removeFromLeft(6);
+    dragTile.setBounds(row3.reduced(0, 2));
 
     // Piano roll
-    auto rollArea = juce::Rectangle<int>(12, 294, getWidth() - 24, getHeight() - 294 - 26);
+    auto rollArea = juce::Rectangle<int>(12, 414, getWidth() - 24, getHeight() - 414 - 26);
     roll.setBounds(rollArea);
     hint.setBounds(12, getHeight() - 24, getWidth() - 24, 20);
 }

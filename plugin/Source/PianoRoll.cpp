@@ -84,7 +84,7 @@ Pattern PianoRoll::exportPattern() const {
 
 // ---------------------------------------------------------------------------
 juce::Rectangle<float> PianoRoll::gridArea() const {
-    return getLocalBounds().toFloat().withTrimmedLeft(kKeys).withTrimmedTop(kHeader);
+    return getLocalBounds().toFloat().withTrimmedLeft(kKeys).withTrimmedTop(kHeader).withTrimmedBottom(kDrums);
 }
 float PianoRoll::rowHeight() const { return gridArea().getHeight() / static_cast<float>(highPitch - lowPitch + 1); }
 float PianoRoll::tickWidth() const { return gridArea().getWidth() / static_cast<float>(juce::jmax(1, pat.lengthTicks())); }
@@ -160,6 +160,39 @@ void PianoRoll::paint(juce::Graphics& g) {
         g.setColour(locked ? bg : textDim);
         g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
         g.drawText(juce::String(b + 1) + (locked ? "  LOCKED" : ""), r.reduced(4.0f, 0.0f), juce::Justification::centredLeft);
+    }
+
+    {  // drum guide lane: where the kick and snare land in this style (notes dodge the kick)
+        const auto dna = proc.effectiveStyle();
+        const auto kick = dna ? dna->kick : defaultKick();
+        std::array<bool, 16> snare{};
+        snare[4] = snare[12] = true;
+        if (dna) snare = dna->snare;
+        const auto lane = juce::Rectangle<float>(0.0f, grid.getBottom(), static_cast<float>(getWidth()), kDrums);
+        g.setColour(bg);
+        g.fillRect(lane);
+        g.setColour(textDim);
+        g.setFont(juce::FontOptions(9.0f, juce::Font::bold));
+        g.drawText("DRUMS", lane.withWidth(kKeys - 4.0f), juce::Justification::centredRight);
+        const float cy = lane.getCentreY(), rad = juce::jlimit(2.0f, 5.0f, stepW * 0.28f);
+        for (int s = 0; s < steps; ++s) {
+            const float cx = grid.getX() + (s + 0.5f) * stepW;
+            const auto i = static_cast<size_t>(s % kStepsPerBar);
+            if (kick[i]) {
+                g.setColour(accent.withAlpha(0.9f));
+                g.fillEllipse(cx - rad, cy - rad, rad * 2, rad * 2);
+            } else if (snare[i]) {
+                g.setColour(accent2.withAlpha(0.9f));
+                g.drawRect(cx - rad, cy - rad, rad * 2, rad * 2, 1.5f);
+            } else if (s % 2 == 0) {
+                g.setColour(textDim.withAlpha(0.35f));
+                g.fillEllipse(cx - 1.0f, cy - 1.0f, 2.0f, 2.0f);  // hats
+            }
+        }
+        g.setColour(textDim.withAlpha(0.7f));
+        g.setFont(juce::FontOptions(9.0f));
+        g.drawText(dna ? juce::String(dna->name) : juce::String("4-on-the-floor"), lane.withTrimmedRight(6.0f),
+                   juce::Justification::centredRight);
     }
 
     {  // paste-position marker

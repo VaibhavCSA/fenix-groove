@@ -76,4 +76,5 @@ private:
 
     static constexpr float kHeader = 18.0f;
     static constexpr float kKeys = 44.0f;
+    static constexpr float kDrums = 22.0f;  // kick / snare guide lane (from the Style DNA)
 };

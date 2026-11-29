@@ -5,6 +5,7 @@
 
 #include "Parameters.h"
 #include "PluginEditor.h"
+#include "fenix/Editing.h"
 #include "fenix/MidiFile.h"
 
 using namespace fenix;
@@ -27,21 +28,14 @@ bool sameShape(const GenerationParams& a, const GenerationParams& b) {
            a.melodyStyle == b.melodyStyle && a.bars == b.bars && feq(a.density, b.density) && feq(a.swing, b.swing) &&
            feq(a.groove, b.groove) && feq(a.variation, b.variation) && feq(a.complexity, b.complexity) && feq(a.range, b.range) &&
            feq(a.humanise, b.humanise) && feq(a.gate, b.gate) && feq(a.velocity, b.velocity) && feq(a.glide, b.glide) &&
-           a.allowChromatic == b.allowChromatic && a.fill == b.fill;
+           a.allowChromatic == b.allowChromatic && a.fill == b.fill && a.style == b.style;
 }
 
-void normalise(Pattern& p) {
-    const int end = p.lengthTicks();
-    p.notes.erase(std::remove_if(p.notes.begin(), p.notes.end(), [end](const Note& n) { return n.start >= end || n.start < 0; }),
-                  p.notes.end());
-    std::sort(p.notes.begin(), p.notes.end(), [](const Note& a, const Note& b) { return a.start < b.start; });
-    for (size_t i = 0; i < p.notes.size(); ++i) {
-        Note& n = p.notes[i];
-        n.pitch = juce::jlimit(0, 127, n.pitch);
-        n.velocity = juce::jlimit(1, 127, n.velocity);
-        const int limit = i + 1 < p.notes.size() ? p.notes[i + 1].start : end;
-        n.length = juce::jlimit(1, juce::jmax(1, limit - n.start), n.length);
-        if (n.step < 0 || n.step / kStepsPerBar >= p.bars) n.step = (n.start + kTicksPerStep / 2) / kTicksPerStep;
+// Stacked chord voices can exceed full scale; tanh is transparent at normal levels.
+void softClip(juce::AudioBuffer<float>& b) {
+    for (int c = 0; c < b.getNumChannels(); ++c) {
+        auto* d = b.getWritePointer(c);
+        for (int i = 0; i < b.getNumSamples(); ++i) d[i] = std::tanh(d[i]);
     }
 }
 
@@ -53,6 +47,7 @@ FenixGrooveProcessor::FenixGrooveProcessor()
     pendingNotes.reserve(8192);
     audioNotes.reserve(8192);
     applied = readParams();
+    lastDna = effectiveStyle();
     setPattern(generate(applied), false);
     startTimerHz(20);
 }
@@ -90,7 +85,187 @@ GenerationParams FenixGrooveProcessor::readParams() const {
     p.fill = static_cast<FillType>(static_cast<int>(pv(apvts, params::fill)));
     p.bpm = currentBpm.load();
     p.seed = static_cast<uint64_t>(pv(apvts, params::seed));
+    p.style = styleAt(static_cast<int>(pv(apvts, params::styleDna)));
     return p;
+}
+
+// ---------------------------------------------------------------------------
+// Style DNA
+StylePtr FenixGrooveProcessor::styleAt(int index) const {
+    if (index >= 1 && index <= static_cast<int>(BuiltinStyle::Count)) return builtinStyle(static_cast<BuiltinStyle>(index - 1));
+    if (index == params::kStyleLearned) return learnedStyle();
+    return nullptr;  // genre default (UKG / 2-Step brings its own DNA inside the generator)
+}
+
+StylePtr FenixGrooveProcessor::learnedStyle() const {
+    const juce::ScopedLock sl(styleMutex);
+    return learned;
+}
+
+void FenixGrooveProcessor::setLearned(StylePtr s) {
+    const juce::ScopedLock sl(styleMutex);
+    learned = std::move(s);
+}
+
+StylePtr FenixGrooveProcessor::effectiveStyle() const {
+    const auto p = readParams();
+    return p.style ? p.style : styleForSubgenre(p.subgenre);
+}
+
+void FenixGrooveProcessor::setParam(const juce::String& id, float value) {
+    if (auto* p = apvts.getParameter(id)) p->setValueNotifyingHost(p->convertTo0to1(value));
+}
+
+// Picking a style sets the knobs to where that style lives; every knob stays editable.
+void FenixGrooveProcessor::applyStyleSuggestions(const StyleDNA& d) {
+    setParam(params::swing, static_cast<float>(d.swing));
+    setParam(params::gate, static_cast<float>(d.gate));
+    setParam(params::density, static_cast<float>(d.density));
+    setParam(params::range, static_cast<float>(d.range));
+    setParam(params::glide, static_cast<float>(d.glide));
+    setParam(params::groove, static_cast<float>(d.groove));
+    setParam(params::bpm, static_cast<float>(d.bpm));
+}
+
+juce::File FenixGrooveProcessor::styleLibrary() {
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("FenixGroove").getChildFile("Styles");
+}
+
+juce::Array<juce::File> FenixGrooveProcessor::savedStyles() {
+    auto files = styleLibrary().findChildFiles(juce::File::findFiles, false, "*.fgstyle");
+    files.sort();
+    return files;
+}
+
+bool FenixGrooveProcessor::learnStyleFromMidi(const juce::File& f, juce::String& message) {
+    juce::MemoryBlock mb;
+    if (!f.loadFileAsData(mb)) return message = "Could not read " + f.getFileName(), false;
+    const auto* b = static_cast<const uint8_t*>(mb.getData());
+    const MidiImport im = parseMidi(std::vector<uint8_t>(b, b + mb.getSize()));
+    if (!im.ok || im.notes.size() < 4) return message = "No usable notes in " + f.getFileName() + (im.error.empty() ? "" : " (" + juce::String(im.error) + ")"), false;
+    auto d = std::make_shared<StyleDNA>(learnStyle(im.notes, im.ppq, f.getFileNameWithoutExtension().toStdString()));
+    if (im.bpm > 40.0 && im.bpm < 220.0) d->bpm = im.bpm;
+    auto lib = styleLibrary();
+    lib.createDirectory();
+    lib.getChildFile(juce::File::createLegalFileName(f.getFileNameWithoutExtension()) + ".fgstyle").replaceWithText(serialiseStyle(*d));
+    const bool stabs = d->melodyStyle == MelodyStyle::Stabs;
+    setLearned(d);
+    if (stabs) setParam(params::mode, 1.0f);  // chords are a melody part
+    setParam(params::styleDna, static_cast<float>(params::kStyleLearned));
+    message = "Learned \"" + f.getFileNameWithoutExtension() + "\": " + juce::String(d->referenceBars) + " bars, swing " +
+              juce::String(juce::roundToInt(d->swing * 100)) + "%, " + (stabs ? "chord stabs" : "single line") +
+              ". New patterns borrow its feel, never its notes. Saved to your style library.";
+    return true;
+}
+
+bool FenixGrooveProcessor::loadStyleFile(const juce::File& f, juce::String& message) {
+    StyleDNA d;
+    if (!parseStyle(f.loadFileAsString().toStdString(), d)) return message = f.getFileName() + " is not a FEN!X style", false;
+    setLearned(std::make_shared<const StyleDNA>(d));
+    setParam(params::styleDna, static_cast<float>(params::kStyleLearned));
+    message = "Style \"" + juce::String(d.name) + "\" loaded";
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// SOUND panel
+bool FenixGrooveProcessor::loadSample(const juce::File& f, juce::String& message, bool fromState) {
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader(fm.createReaderFor(f));
+    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0)
+        return message = "Can't read " + f.getFileName() + " (WAV, AIFF, FLAC or OGG one-shots)", false;
+    const int len = static_cast<int>(std::min<juce::int64>(reader->lengthInSamples, static_cast<juce::int64>(reader->sampleRate * 30.0)));
+    const int ch = static_cast<int>(juce::jlimit(1u, 2u, reader->numChannels));
+    auto data = std::make_shared<SampleData>();
+    data->sampleRate = reader->sampleRate;
+    data->audio.setSize(ch, len);
+    reader->read(&data->audio, 0, len, 0, true, ch > 1);
+    const float peak = data->audio.getMagnitude(0, len);
+    if (peak < 1e-5f) return message = f.getFileName() + " is silent", false;
+    data->audio.applyGain(0.9f / peak);
+
+    std::vector<float> mono(static_cast<size_t>(len));
+    for (int i = 0; i < len; ++i) {
+        float v = 0.0f;
+        for (int c = 0; c < ch; ++c) v += data->audio.getSample(c, i);
+        mono[static_cast<size_t>(i)] = v / static_cast<float>(ch);
+    }
+    SampleInfo si;
+    si.file = f;
+    si.loaded = true;
+    si.seconds = len / data->sampleRate;
+    si.pitch = detectPitch(mono.data(), len, data->sampleRate);
+    if (si.pitch.ok) data->detectedNote = si.pitch.note, data->detectedCents = si.pitch.cents;
+    si.peaks.assign(400, 0.0f);
+    for (int i = 0; i < len; ++i) {
+        auto& pk = si.peaks[static_cast<size_t>(static_cast<juce::int64>(i) * 400 / len)];
+        pk = juce::jmax(pk, std::abs(mono[static_cast<size_t>(i)]));
+    }
+
+    std::shared_ptr<const SampleData> sp = data;
+    {
+        const juce::ScopedLock sl(sampleMutex);
+        info = std::move(si);
+        sampleMsg = sp;
+        keepAlive.push_back(sp);
+        if (keepAlive.size() > 4) keepAlive.erase(keepAlive.begin());
+    }
+    {
+        const juce::SpinLock::ScopedLockType lock(publishLock);
+        pendingSample = sp;
+    }
+    if (!fromState) {
+        setParam(params::sampleRoot, 0.0f);   // new sample: back to the detected root
+        setParam(params::soundSource, 1.0f);  // and hear it straight away
+    }
+    const auto& r = sampleInfo().pitch;
+    message = f.getFileName() + ": " +
+              (!r.ok ? juce::String("no clear pitch - set ROOT by hand")
+                     : r.isChord ? "chord " + juce::String(r.chordName) + ", root " + juce::String(noteName(r.note))
+                                 : "root " + juce::String(noteName(r.note)) + " " + (r.cents >= 0 ? "+" : "") +
+                                       juce::String(juce::roundToInt(r.cents)) + " c");
+    ++sampleVersion;
+    return true;
+}
+
+void FenixGrooveProcessor::clearSample() {
+    {
+        const juce::ScopedLock sl(sampleMutex);
+        info = {};
+        sampleMsg.reset();
+    }
+    {
+        const juce::SpinLock::ScopedLockType lock(publishLock);
+        pendingSample.reset();
+    }
+    setParam(params::soundSource, 0.0f);
+    ++sampleVersion;
+}
+
+FenixGrooveProcessor::SampleInfo FenixGrooveProcessor::sampleInfo() const {
+    const juce::ScopedLock sl(sampleMutex);
+    return info;
+}
+
+int FenixGrooveProcessor::effectiveRootNote() const {
+    const int idx = static_cast<int>(pv(apvts, params::sampleRoot));
+    if (idx > 0) return idx + params::kRootLowestMidi - 1;
+    const auto si = sampleInfo();
+    return si.loaded && si.pitch.ok ? si.pitch.note : 60;
+}
+
+SoundSettings FenixGrooveProcessor::readSound() const {
+    SoundSettings s;
+    s.useSample = pv(apvts, params::soundSource) > 0.5f;
+    s.level = pv(apvts, params::synthLevel);
+    s.tone = pv(apvts, params::synthCutoff);
+    s.tune = static_cast<int>(pv(apvts, params::tune));
+    s.fine = pv(apvts, params::fine);
+    s.releaseMs = pv(apvts, params::release);
+    const int idx = static_cast<int>(pv(apvts, params::sampleRoot));
+    s.rootOverride = idx > 0 ? idx + params::kRootLowestMidi - 1 : -1;
+    return s;
 }
 
 Scale FenixGrooveProcessor::currentScale() const {
@@ -108,6 +283,14 @@ uint64_t FenixGrooveProcessor::randomSeed() {
 // against hosts that restore state or automate from other threads.
 void FenixGrooveProcessor::timerCallback() {
     const GenerationParams now = readParams();
+    const StylePtr dna = now.style ? now.style : styleForSubgenre(now.subgenre);
+    if (dna != lastDna) {  // a new style: move the knobs to its home, regenerate next tick
+        lastDna = dna;
+        if (dna) {
+            applyStyleSuggestions(*dna);
+            return;
+        }
+    }
     const bool seedChanged = now.seed != applied.seed;
     const bool keyChanged = !sameKey(now, applied);
     const bool shapeChanged = !sameShape(now, applied);
@@ -130,7 +313,7 @@ void FenixGrooveProcessor::timerCallback() {
 }
 
 void FenixGrooveProcessor::setPattern(Pattern p, bool pushUndo, bool coalesce) {
-    normalise(p);
+    normalisePattern(p);
     {
         const juce::ScopedLock sl(patternMutex);
         const auto nowMs = juce::Time::getMillisecondCounter();
@@ -261,15 +444,22 @@ bool FenixGrooveProcessor::exportWav(const juce::File& file) {
     const double bpm = currentBpm.load();
     const double tps = bpm / 60.0 * kPPQ / sr;
     const int patternSamples = static_cast<int>(std::ceil(p.lengthTicks() / tps));
-    const int total = patternSamples + static_cast<int>(sr * 0.5);  // release tail
+    const double tail = juce::jmax(0.5, pv(apvts, params::release) / 1000.0 + 0.1);
+    const int total = patternSamples + static_cast<int>(sr * tail);  // release tail
 
     juce::AudioBuffer<float> buffer(2, total);
     buffer.clear();
-    PreviewSynth s;
     constexpr int block = 64;
-    s.prepare(sr, block);
+    auto eng = std::make_unique<SoundEngine>();  // the same engine as live playback
+    eng->prepare(sr, block);
+    std::shared_ptr<const SampleData> smp;
+    {
+        const juce::ScopedLock sl(sampleMutex);
+        smp = sampleMsg;
+    }
+    eng->setSample(smp.get());
+    eng->setSettings(readSound());
     auto ev = std::make_unique<EventList<1024>>();
-    const float level = pv(apvts, params::synthLevel), tone = pv(apvts, params::synthCutoff);
 
     for (int pos = 0; pos < total; pos += block) {
         const int n = juce::jmin(block, total - pos);
@@ -278,14 +468,22 @@ bool FenixGrooveProcessor::exportWav(const juce::File& file) {
         int cur = 0;
         for (int i = 0; i < ev->count; ++i) {
             const auto& e = ev->ev[static_cast<size_t>(i)];
-            s.render(buffer.getWritePointer(0, pos + cur), buffer.getWritePointer(1, pos + cur), e.sample - cur, level, tone);
+            eng->render(buffer.getWritePointer(0, pos + cur), buffer.getWritePointer(1, pos + cur), e.sample - cur);
             cur = e.sample;
-            const bool legato = !e.on && e.glide && i + 1 < ev->count && ev->ev[static_cast<size_t>(i + 1)].on &&
-                                ev->ev[static_cast<size_t>(i + 1)].sample == e.sample;
-            if (e.on) s.noteOn(e.pitch, e.velocity / 127.0f, i > 0 && ev->ev[static_cast<size_t>(i - 1)].glide && !ev->ev[static_cast<size_t>(i - 1)].on && ev->ev[static_cast<size_t>(i - 1)].sample == e.sample);
-            else s.noteOff(legato);
+            if (e.on) {
+                const auto* prev = i > 0 ? &ev->ev[static_cast<size_t>(i - 1)] : nullptr;
+                eng->noteOn(e.pitch, e.velocity / 127.0f, prev && !prev->on && prev->glide && prev->sample == e.sample);
+            } else {
+                const bool legato = e.glide && i + 1 < ev->count && ev->ev[static_cast<size_t>(i + 1)].on &&
+                                    ev->ev[static_cast<size_t>(i + 1)].sample == e.sample;
+                eng->noteOff(e.pitch, legato);
+            }
         }
-        s.render(buffer.getWritePointer(0, pos + cur), buffer.getWritePointer(1, pos + cur), n - cur, level, tone);
+        eng->render(buffer.getWritePointer(0, pos + cur), buffer.getWritePointer(1, pos + cur), n - cur);
+    }
+    for (int c = 0; c < 2; ++c) {  // gentle safety saturation for stacked chord voices
+        auto* d = buffer.getWritePointer(c);
+        for (int i = 0; i < total; ++i) d[i] = std::tanh(d[i]);
     }
 
     file.deleteFile();
@@ -300,9 +498,9 @@ bool FenixGrooveProcessor::exportWav(const juce::File& file) {
 // ---------------------------------------------------------------------------
 // Audio
 void FenixGrooveProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
-    synth.prepare(sampleRate, samplesPerBlock);
+    engine.prepare(sampleRate, samplesPerBlock);
     wasPlaying = false;
-    soundingPitch = -1;
+    sounding.fill(false);
 }
 
 bool FenixGrooveProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
@@ -311,10 +509,11 @@ bool FenixGrooveProcessor::isBusesLayoutSupported(const BusesLayout& layouts) co
 }
 
 void FenixGrooveProcessor::allNotesOff(juce::MidiBuffer& midi, int sample) {
-    if (soundingPitch >= 0) midi.addEvent(juce::MidiMessage::noteOff(1, soundingPitch), sample);
+    for (int n = 0; n < 128; ++n)
+        if (sounding[static_cast<size_t>(n)]) midi.addEvent(juce::MidiMessage::noteOff(1, n), sample);
     midi.addEvent(juce::MidiMessage::allNotesOff(1), sample);
-    soundingPitch = -1;
-    synth.noteOff(false);
+    sounding.fill(false);
+    engine.allOff();
 }
 
 void FenixGrooveProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) {
@@ -324,14 +523,21 @@ void FenixGrooveProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     const int numSamples = buffer.getNumSamples();
     if (numSamples <= 0) return;
 
+    bool swapped = false;
     {
         const juce::SpinLock::ScopedTryLockType lock(publishLock);
         if (lock.isLocked() && pendingVersion != audioVersion) {
+            swapped = true;
             audioNotes.assign(pendingNotes.begin(), pendingNotes.end());  // within reserved capacity
             audioLength = pendingLength;
             audioVersion = pendingVersion;
         }
+        if (lock.isLocked() && pendingSample != audioSample) {
+            audioSample = pendingSample;  // refcount only; keepAlive owns the memory
+            engine.setSample(audioSample.get());
+        }
     }
+    engine.setSettings(readSound());
 
     bool hostPlaying = false;
     double hostPpq = 0.0, hostBpm = 0.0;
@@ -352,20 +558,29 @@ void FenixGrooveProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     const double tps = bpm / 60.0 * kPPQ / sr;
     float* left = buffer.getWritePointer(0);
     float* right = buffer.getNumChannels() > 1 ? buffer.getWritePointer(1) : nullptr;
-    const float level = pv(apvts, params::synthLevel), tone = pv(apvts, params::synthCutoff);
 
     if (!playing || audioLength <= 0) {
         if (wasPlaying) allNotesOff(midi, 0);
         wasPlaying = false;
         playheadTick.store(-1.0);
-        synth.render(left, right, numSamples, level, tone);  // let the release ring out
+        engine.render(left, right, numSamples);  // let the release ring out
+        softClip(buffer);
         return;
     }
 
     const double t0 = hostPlaying ? hostPpq * kPPQ : internalTick;
     if (!wasPlaying || std::abs(t0 - expectedTick) > 2.0) {  // start or jump (loop/locate)
         if (wasPlaying) allNotesOff(midi, 0);
-        else synth.reset();
+        else engine.reset();
+    } else if (swapped) {
+        // The pattern changed under sounding notes: their note-offs are no longer in the
+        // list, so end them now (otherwise the DAW gets stuck notes).
+        for (int n = 0; n < 128; ++n)
+            if (sounding[static_cast<size_t>(n)]) {
+                midi.addEvent(juce::MidiMessage::noteOff(1, n), 0);
+                engine.noteOff(n, false);
+                sounding[static_cast<size_t>(n)] = false;
+            }
     }
     const double t1 = t0 + numSamples * tps;
     scheduleBlock(audioNotes, audioLength, t0, t1, tps, numSamples, true, events);
@@ -373,25 +588,24 @@ void FenixGrooveProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     int cur = 0;
     for (int i = 0; i < events.count; ++i) {
         const auto& e = events.ev[static_cast<size_t>(i)];
-        synth.render(left + cur, right ? right + cur : nullptr, e.sample - cur, level, tone);
+        engine.render(left + cur, right ? right + cur : nullptr, e.sample - cur);
         cur = e.sample;
         if (e.on) {
             const bool legato = i > 0 && !events.ev[static_cast<size_t>(i - 1)].on && events.ev[static_cast<size_t>(i - 1)].glide &&
                                 events.ev[static_cast<size_t>(i - 1)].sample == e.sample;
             midi.addEvent(juce::MidiMessage::noteOn(1, e.pitch, static_cast<juce::uint8>(e.velocity)), e.sample);
-            synth.noteOn(e.pitch, e.velocity / 127.0f, legato);
-            soundingPitch = e.pitch;
+            engine.noteOn(e.pitch, e.velocity / 127.0f, legato);
+            sounding[static_cast<size_t>(e.pitch)] = true;
         } else {
             const bool legatoFollows = e.glide && i + 1 < events.count && events.ev[static_cast<size_t>(i + 1)].on &&
                                        events.ev[static_cast<size_t>(i + 1)].sample == e.sample;
             midi.addEvent(juce::MidiMessage::noteOff(1, e.pitch), e.sample);
-            if (soundingPitch == e.pitch) {
-                synth.noteOff(legatoFollows);
-                soundingPitch = -1;
-            }
+            engine.noteOff(e.pitch, legatoFollows);
+            sounding[static_cast<size_t>(e.pitch)] = false;
         }
     }
-    synth.render(left + cur, right ? right + cur : nullptr, numSamples - cur, level, tone);
+    engine.render(left + cur, right ? right + cur : nullptr, numSamples - cur);
+    softClip(buffer);
 
     wasPlaying = true;
     expectedTick = t1;
@@ -430,6 +644,8 @@ void FenixGrooveProcessor::getStateInformation(juce::MemoryBlock& destData) {
         pt.addChild(nt, -1, nullptr);
     }
     root.addChild(pt, -1, nullptr);
+    if (auto l = learnedStyle()) root.setProperty("learnedStyle", juce::String(serialiseStyle(*l)), nullptr);
+    if (const auto si = sampleInfo(); si.loaded) root.setProperty("samplePath", si.file.getFullPathName(), nullptr);
     if (auto xml = root.createXml()) copyXmlToBinary(*xml, destData);
 }
 
@@ -438,8 +654,19 @@ void FenixGrooveProcessor::setStateInformation(const void* data, int sizeInBytes
     if (xml == nullptr) return;
     const auto root = juce::ValueTree::fromXml(*xml);
     if (!root.isValid()) return;
+    {
+        StyleDNA d;
+        setLearned(root.hasProperty("learnedStyle") && parseStyle(root.getProperty("learnedStyle").toString().toStdString(), d)
+                       ? std::make_shared<const StyleDNA>(d)
+                       : nullptr);
+    }
     const auto paramsTree = root.getChildWithName(apvts.state.getType());
     if (paramsTree.isValid()) apvts.replaceState(paramsTree);
+    lastDna = effectiveStyle();  // a restored session keeps its own knob values
+    if (const juce::File sf(root.getProperty("samplePath").toString()); root.hasProperty("samplePath") && sf.existsAsFile()) {
+        juce::String ignored;
+        loadSample(sf, ignored, true);
+    }
 
     const auto pt = root.getChildWithName("PATTERN");
     if (pt.isValid()) {
