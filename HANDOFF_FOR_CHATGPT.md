@@ -2,7 +2,7 @@
 
 **From:** Claude (coding)  **Date:** 2026-11-29  **Repo:** github.com/VaibhavCSA/fenix-groove (private)
 
-## State: v0.3, a working plugin
+## State: v0.4 (Style DNA, UKG, chord stabs, learn-a-style, sampler). Earlier sections describe v0.3.
 - `core/`: the musical engine (C++17, no JUCE). Theory (12 scales), genre/subgenre profiles (3 genres + 14 subgenres), 8 bass + 8 melody styles, a 16-bar phrase plan, 4 independent seed streams, key remap, diatonic transpose, locks, SMF export/import, and a sample-accurate loop scheduler.
 - `plugin/`: JUCE 8.0.15 (pinned) instrument, built as VST3 + Standalone (+ AU on macOS). It has:
   - 24 automatable parameters (incl. RANGE) (every spec §7 control, plus preview level/tone)
@@ -34,14 +34,61 @@ User feedback: "I can't select all the notes and Ctrl+C them into my DAW" and "I
 - **RANGE knob** (param `range`, default 100% = previous behaviour, so golden hashes are unchanged): 0% gives every note the root (a flat line; only the rhythm moves). At 50% or below, the line fits inside one octave (no octave jumps). It also scales down the generator's octave-jump probability. It's applied as a pitch-only post-pass, so the rhythm is identical at any setting (tested). Locked/edited notes keep their pitch on purpose. CLI: `--range`.
 - Tests: 41/41 engine tests. The plugin smoke test has 34 checks, including Ctrl+A, the selection .mid, Delete, Ctrl+V and RANGE 0 driven through the real editor. **CI run 46236953463: all 6 jobs green** (Windows/macOS builds + pluginval).
 
+## v0.4: Style DNA, UKG / 2-Step, Chord Stabs, learn-a-style, SOUND panel
+User asks: "make the VST create basslines/melodies like Anyma / Fisher / Dom Dolla", "reference UKG under EDM", "import one-shots so the MIDI plays that sound, change its pitch, and analyse what key the sound is in". The user approved option A (polyphonic chord stabs).
+
+- **Style DNA** (`core/StyleDNA.{h,cpp}`) is a measurable style description:
+  - 16-step bass and melody rhythm templates
+  - kick/snare map plus "kick avoid" strength
+  - root anchor steps
+  - pitch habits (root emphasis, stepwise, octave jump, glide, accent)
+  - chord progressions
+  - suggested knob values
+
+  Built-ins: **UKG 2-Step**, **Rolling Tech House**, **Melodic Techno Arp**. Artist names are deliberately not used as presets: styles are described by their measurable traits.
+  - New param `styleDna`. Picking a style moves swing/gate/density/range/glide/groove/bpm to the style's home values. All knobs stay editable, and a restored session keeps its own knobs.
+  - **EDM → UKG / 2-Step** subgenre uses the UKG DNA automatically:
+    - kick on 1 and the "and" of 3, snares on 2 and 4
+    - 65% shuffle, 132 BPM
+    - bass lands with kick 1 and skips around kick 2
+  - The piano roll has a **DRUMS guide lane** showing the active style's kick and snare.
+- **Chord Stabs** (new melody style #9):
+  - Every melody onset becomes a diatonic 7th chord on the bar's progression root (UKG minor: i–iv–VI–v), voiced inside an octave-and-a-bit window so the voices move smoothly.
+  - Complexity > 0.65 gives rootless 9ths; below 0.3, triads. Inner voices are 6 velocity steps quieter.
+  - The pitch seed picks a progression variant (so PITCH ONLY re-voices). It's applied after timing, so the rhythm logic is untouched.
+  - `normalisePattern` / `hasOverlaps` are chord-aware (notes sharing a start are one chord).
+- **Learn a style** (`learnStyle`): drop any .mid on the LEARN A STYLE tile, or use the CLI `--learn ref.mid --save x.fgstyle`. It measures:
+  - the rhythm histogram (clamped 5–95%, so it's a feel, not a fixed rhythm)
+  - swing from odd-16th offsets, and gate
+  - legato → glide
+  - step/octave intervals and the root on strong steps
+  - range
+  - polyphony → Stabs plus chord size
+
+  **Originality guard:** if any generated bar is >80% similar (Jaccard of step × pitch-class) to any reference bar, it re-draws the seeds and loosens the learned rhythm 12% per retry, keeping the least similar result. Learned styles are saved to `<user app data>/FenixGroove/Styles/*.fgstyle` (a text format); right-click the tile for the library. The learned style is saved in the session state.
+- **SOUND panel / sampler:**
+  - Synth/Sample toggle, a drop zone with waveform, a detected-key readout, ROOT override, TUNE (±24 st), FINE (±100 c), RELEASE (5–2000 ms).
+  - `SoundEngine`: an 8-voice poly synth (a glide note re-uses the held voice, so mono 303 slides are preserved) plus an 8-voice linear-interpolated sampler. The same engine is used for EXPORT WAV. A tanh safety stage prevents clipping on stacked chords.
+  - Root detection (`core/PitchDetect`): YIN after the attack, median over frames, cents + confidence. For chords, a Goertzel chroma C2–B6 is matched to maj/min/maj7/m7/7, and a chord is only reported when the chroma is not explained by one harmonic tone at the YIN pitch, so a saw's harmonics aren't mis-read as a chord. AUTO root also corrects the sample's cents offset. The sample path is saved in state and reloaded if the file still exists.
+- **Bug fixed (pre-existing, exposed by the sampler):** if the pattern changed while a note was sounding, its note-off was never sent, leaving stuck notes in the DAW. Now sounding notes are ended on a pattern swap. **Proof:** the new smoke test fails with the fix disabled and passes with it.
+- **Tests:** 59/59 engine tests (+18). The smoke test has 57 checks (+23):
+  - UKG/stabs: bass histogram vs template r = 0.994, stabs r = 0.998
+  - learning: rhythm r > 0.97, swing recovered within 0.12, guard ≤ 0.8 on the source seed
+  - pitch detection: sine A2, saw F#1, +30 cents, Karplus-Strong pluck, Am7, C triad, noise rejection
+  - sampler in the real plugin: A4 sample on A5 → measured A5; TUNE −12; ROOT override; WAV export pitch; state restore
+
+  **CI run 46242675410: all 6 jobs green**, including pluginval strictness 10. (Run 46242434814 failed only on a missing `<algorithm>` include that MSVC/GCC-CI needed; fixed.)
+- Golden hashes unchanged: the new paths only switch on with a Style DNA, the UKG subgenre, or Stabs.
+
 ## Open decisions for the planner
-1. **Spec §8+ is missing.** The document was truncated at "Integrated Sam…". This is needed for the sample engine (spec items 5–6) and anything else after §8.
+1. **Spec §8+ is still missing.** The sampler was built from the user's description. If the real §8 has more (e.g. ADSR, filter, multi-samples), send it.
 2. Code signing / notarisation for macOS (and optionally Windows) before sharing builds with anyone.
 3. JUCE licence tier if the plugin will be sold. JUCE 8 is free under its personal/starter terms below a revenue threshold. Check the current terms.
-4. Polyphony (chords/stabs for EDM)? Melodies are currently monophonic.
+4. More Style DNAs? Candidates: Afro House, Melodic House (Anyma-type long arps), Bass House/Speed Garage, Organic House. Each needs about 1 hour plus a statistical test.
+5. Sampler extras: loop points for sustained samples, an amp ADSR, a filter, velocity layers?
 
 ## Proposed next steps
-1. Vaibhav: download the Windows artifact and load it in FL Studio and Ableton. Report anything odd (sound, UI, drag-and-drop).
+1. Vaibhav: download the v0.4 Windows artifact (run 46242675410) and load it in FL Studio and Ableton. Report anything odd (sound, UI, drag-and-drop).
 2. Fix whatever CI or a real DAW finds (MSVC/Apple Clang only, which can't be tested on Linux).
-3. Get §8+, then build the sample engine: an importer (WAV/AIFF), root-note detection (YIN/pYIN, tested against synthetic files at known pitches), a manual root override, and a sampler voice replacing the preview synth.
+3. Vaibhav: try UKG / 2-Step (EDM) in Melody mode with a chord-stab one-shot, and drop a reference .mid of a track he likes on LEARN A STYLE.
 4. Presets (genre starter presets plus user presets), then a visual polish pass.
