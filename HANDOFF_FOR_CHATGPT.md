@@ -2,7 +2,7 @@
 
 **From:** Claude (coding)  **Date:** 2026-11-29  **Repo:** github.com/VaibhavCSA/fenix-groove (private)
 
-## State: v0.4 (Style DNA, UKG, chord stabs, learn-a-style, sampler). Earlier sections describe v0.3.
+## State: v0.4.1 (Style DNA, UKG, chord stabs, learn-a-style, sampler). Earlier sections describe v0.3.
 - `core/`: the musical engine (C++17, no JUCE). Theory (12 scales), genre/subgenre profiles (3 genres + 14 subgenres), 8 bass + 8 melody styles, a 16-bar phrase plan, 4 independent seed streams, key remap, diatonic transpose, locks, SMF export/import, and a sample-accurate loop scheduler.
 - `plugin/`: JUCE 8.0.15 (pinned) instrument, built as VST3 + Standalone (+ AU on macOS). It has:
   - 24 automatable parameters (incl. RANGE) (every spec §7 control, plus preview level/tone)
@@ -80,6 +80,27 @@ User asks: "make the VST create basslines/melodies like Anyma / Fisher / Dom Dol
   **CI run 46242675410: all 6 jobs green**, including pluginval strictness 10. (Run 46242434814 failed only on a missing `<algorithm>` include that MSVC/GCC-CI needed; fixed.)
 - Golden hashes unchanged: the new paths only switch on with a Style DNA, the UKG subgenre, or Stabs.
 
+## v0.4.1: fix "I generate and the notes are the same" (user report)
+Diagnosis was measured, not guessed. Pattern similarity across 20 seeds: the engine varied fine in all genres (0.03–0.08), but:
+1. **Chord Stabs had 0.28 similarity:** every seed played the same four-chord progression, and only the rhythm changed.
+2. **Learned styles set RANGE = span/19 with no floor.** A root-heavy reference gave RANGE ≈ 0.1, so **only 2 pitches across 20 GENERATE presses**. (This was a v0.4 bug: the plan said floor 0.15, the code allowed 0.)
+
+Fixes:
+- Chord-led melodies draw their progression per seed from a bank of 8 (minor/major); the style's own progression is weighted 3×.
+- Stabs are voiced so the top note follows the generated melody.
+- RANGE moves whole chords diatonically.
+- Learned RANGE = span/24, floored at 0.4. The plugin never sets RANGE < 0.4 from a style, which also repairs styles saved by v0.4.0.
+
+Results: UKG stabs similarity 0.28 → 0.12; root-heavy learned style 2 → 6 pitches.
+
+New regression tests:
+- a diversity check across every genre/style/mode
+- the root-heavy learned style
+- plugin: 5 × GENERATE gives 5 different note sets (UKG stabs and a learned style)
+
+Tests: 61 engine, 60 smoke checks. **CI run 46246374309: all green.** Golden hashes unchanged.
+- Known, by design: hypnotic Techno melody and Melodic Techno Arp play every 16th, so consecutive patterns share their rhythm (similarity ~0.25); only pitch changes.
+
 ## Open decisions for the planner
 1. **Spec §8+ is still missing.** The sampler was built from the user's description. If the real §8 has more (e.g. ADSR, filter, multi-samples), send it.
 2. Code signing / notarisation for macOS (and optionally Windows) before sharing builds with anyone.
@@ -88,7 +109,7 @@ User asks: "make the VST create basslines/melodies like Anyma / Fisher / Dom Dol
 5. Sampler extras: loop points for sustained samples, an amp ADSR, a filter, velocity layers?
 
 ## Proposed next steps
-1. Vaibhav: download the v0.4 Windows artifact (run 46242675410) and load it in FL Studio and Ableton. Report anything odd (sound, UI, drag-and-drop).
+1. Vaibhav: download the v0.4.1 Windows artifact (run 46246374309) and load it in FL Studio and Ableton. Report anything odd (sound, UI, drag-and-drop).
 2. Fix whatever CI or a real DAW finds (MSVC/Apple Clang only, which can't be tested on Linux).
 3. Vaibhav: try UKG / 2-Step (EDM) in Melody mode with a chord-stab one-shot, and drop a reference .mid of a track he likes on LEARN A STYLE.
 4. Presets (genre starter presets plus user presets), then a visual polish pass.
