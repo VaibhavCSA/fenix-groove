@@ -1,0 +1,465 @@
+// FEN!X GROOVE - generation pipeline
+//
+//   params --> Ctx (genre + subgenre + controls resolved into numbers)
+//          --> motif RHYTHM   (rhythm stream)    which 16th steps sound, accents, slides
+//          --> motif CONTOUR  (pitch stream)     a scale degree for EVERY step
+//          --> PHRASE PLAN    (variation stream) establish / vary / develop / turnaround
+//          --> chord following (EDM) + chromatic approach notes
+//          --> TIMING         (humanise stream)  swing, humanise, gate, glide -> Notes
+//
+// The contour assigns a pitch to every grid step, sounding or not. That is the trick
+// that lets "regenerate rhythm only" keep the melody: new onsets simply reveal
+// different points of the same contour.
+#include "fenix/Generator.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <vector>
+
+#include "fenix/Random.h"
+
+namespace fenix {
+
+Seeds Seeds::fromMaster(uint64_t master) {
+    return {deriveSeed(master, 1), deriveSeed(master, 2), deriveSeed(master, 3), deriveSeed(master, 4)};
+}
+
+int baseRootMidi(Mode mode, int key, int octave) {
+    key = floorMod(key, 12);
+    int base = (mode == Mode::Bassline) ? 36 + key - (key > 5 ? 12 : 0)   // F#1 .. F2
+                                        : 60 + key - (key > 6 ? 12 : 0);  // G3 .. F#4
+    return base + 12 * std::clamp(octave, -2, 2);
+}
+
+namespace {
+
+double clamp01(double x) { return x < 0.0 ? 0.0 : (x > 1.0 ? 1.0 : x); }
+int iround(double x) { return static_cast<int>(std::floor(x + 0.5)); }
+
+constexpr uint64_t kSaltChromatic = 0xC4501ull;
+
+struct Ctx {
+    const GenerationParams& p;
+    const GenreProfile& g;
+    const SubgenreProfile& sg;
+    bool bass;
+    BassStyle bs;
+    MelodyStyle ms;
+    double density, swing, complexity, glide;
+    Scale scale;
+    int rootMidi;
+    int motifBars;
+    int bars;
+    int lo, hi;  // allowed degree range
+    std::array<double, 16> prob{};
+
+    explicit Ctx(const GenerationParams& params)
+        : p(params),
+          g(genreProfile(params.genre)),
+          sg(subgenreProfile(params.subgenre)),
+          bass(params.mode == Mode::Bassline),
+          scale(params.key, params.scale),
+          rootMidi(baseRootMidi(params.mode, params.key, params.octave)) {
+        const bool hasSub = params.subgenre != Subgenre::None;
+        bs = params.bassStyle ? *params.bassStyle : (hasSub ? sg.bass : g.defaultBass);
+        ms = params.melodyStyle ? *params.melodyStyle : (hasSub ? sg.melody : g.defaultMelody);
+        density = clamp01(params.density + sg.densityBias);  // "None" row has zero biases
+        complexity = clamp01(params.complexity + sg.complexityBias);
+        glide = clamp01(params.glide + sg.glideBias);
+        swing = params.swing < 0.0 ? clamp01(g.defaultSwing + sg.swingBias) : clamp01(params.swing);
+        bars = std::clamp(params.bars, 1, 64);
+
+        const int n = scale.size();
+        // Ranges chosen by ear: bass stays within ~1.5 octaves above F#1-F2 (sub-heavy
+        // notes below that turn to mud), melodies within ~1.5 octaves so hooks stay singable.
+        lo = bass ? -3 : -3;
+        hi = bass ? n + 2 : n + 4;
+
+        motifBars = 1;
+        if (!bass && bars >= 2 && (ms == MelodyStyle::CallResponse || complexity >= 0.5)) motifBars = 2;
+        if (bass && bs == BassStyle::Acid && bars >= 2 && complexity >= 0.7) motifBars = 2;
+
+        // Groove: 0.5 is neutral, above pushes toward 16th syncopation, below toward straight 8ths.
+        const auto& tpl = bass ? bassTemplate(bs) : melodyTemplate(ms);
+        const double gr = (clamp01(params.groove) - 0.5) * 2.0;
+        static const double sync[4] = {0.10, 0.45, 0.80, 0.60};
+        static const double straight[4] = {0.80, 0.10, 0.60, 0.15};
+        const double densityScale = 0.3 + 1.4 * density;
+        for (int s = 0; s < 16; ++s) {
+            double w = tpl[s];
+            if (gr > 0) w = w * (1 - 0.4 * gr) + 0.4 * gr * sync[s % 4];
+            if (gr < 0) w = w * (1 + 0.4 * gr) - 0.4 * gr * straight[s % 4];
+            if (bass && g.kickAware && bs != BassStyle::Sub && s % 4 == 0) w *= 0.25;  // leave room for the kick
+            prob[s] = std::min(0.98, w * densityScale);
+        }
+    }
+
+    int reflect(int d) const {
+        const int n = scale.size();
+        while (d > hi) d -= n;
+        while (d < lo) d += n;
+        return std::clamp(d, lo, hi);
+    }
+};
+
+struct MotifRhythm {
+    std::vector<std::array<bool, 16>> on, accent, glide;
+};
+
+MotifRhythm makeRhythm(const Ctx& c, uint64_t seed) {
+    Rng r(seed);
+    MotifRhythm m;
+    m.on.assign(c.motifBars, {});
+    m.accent.assign(c.motifBars, {});
+    m.glide.assign(c.motifBars, {});
+    const bool acid = c.bass && c.bs == BassStyle::Acid;
+    const double glideP = std::min(0.9, c.g.glideProb * c.glide * 2.0 * (acid ? 2.0 : 1.0));
+
+    for (int mb = 0; mb < c.motifBars; ++mb) {
+        bool any = false;
+        for (int s = 0; s < 16; ++s) {
+            // Always 3 draws per step: consumption never depends on outcomes.
+            const double u = r.uniform(), ua = r.uniform(), ug = r.uniform();
+            m.on[mb][s] = u < c.prob[s];
+            const double accP = acid ? 0.35 : (s % 4 == 2 ? 0.6 * c.g.accentAmount : 0.12);
+            m.accent[mb][s] = ua < accP;
+            m.glide[mb][s] = ug < glideP;
+            any = any || m.on[mb][s];
+        }
+        if (!any) {  // never return an empty bar
+            int best = static_cast<int>(std::max_element(c.prob.begin(), c.prob.end()) - c.prob.begin());
+            m.on[mb][best] = true;
+        }
+    }
+    // Call & response: the answer echoes the call's rhythm (pitch answers it, see contour).
+    if (!c.bass && c.ms == MelodyStyle::CallResponse && c.motifBars == 2) m.on[1] = m.on[0];
+    return m;
+}
+
+std::vector<int> makeContour(const Ctx& c, uint64_t seed) {
+    Rng r(seed);
+    const int n = c.scale.size();
+    const int steps = c.motifBars * 16;
+    std::vector<int> deg(steps, 0);
+
+    int fifth = c.scale.degreeOfInterval(7);
+    if (fifth < 0) fifth = std::min(4, n - 1);
+    const std::vector<int> triad = c.scale.triadOffsets();
+
+    // Style-level decisions, drawn up-front (fixed count).
+    const double s0 = r.uniform(), s1 = r.uniform(), s2 = r.uniform();
+
+    const bool acid = c.bass && c.bs == BassStyle::Acid;
+    const bool progressive = c.bass ? c.bs == BassStyle::Progressive : c.ms == MelodyStyle::Progressive;
+    const double stepwise = c.g.stepwiseBias * (1.0 - 0.4 * c.complexity) *
+                            (!c.bass && c.ms == MelodyStyle::Pluck ? 1.2 : 1.0) *
+                            (!c.bass && c.ms == MelodyStyle::Lead ? 0.8 : 1.0);
+    const double octJump = c.g.octaveJump * (acid ? 1.8 : 1.0) * (0.5 + c.complexity);
+    const double rootEmph = c.g.rootEmphasis * (c.bass ? 1.0 : 0.6);
+    const double upBias = progressive ? 0.65 : 0.5;
+
+    std::vector<int> arp;
+    for (int t : triad) arp.push_back(t);
+    arp.push_back(n);
+    if (c.complexity > 0.6 && triad.size() > 1) arp.push_back(n + triad[1]);
+    const int arpShape = static_cast<int>(s0 * 3.0);  // 0 up, 1 down, 2 ping-pong
+
+    const int cellOpts[5] = {triad.size() > 1 ? triad[1] : 1, fifth, n - 1, n, 1};
+    const int cell[3] = {0, cellOpts[static_cast<int>(s1 * 5)], cellOpts[static_cast<int>(s2 * 5)]};
+
+    int cur = 0;
+    for (int i = 0; i < steps; ++i) {
+        const double a = r.uniform(), b = r.uniform(), cc = r.uniform(), d = r.uniform();
+        const int s = i % 16;
+        // Kick-aware bass rarely plays ON the kick, so the root anchors the offbeat instead.
+        const bool strong = c.bass ? (s % 4 == 0 || (c.g.kickAware && s % 4 == 2)) : (s % 8 == 0);
+        int v;
+        if (c.bass && c.bs == BassStyle::Sub) {
+            v = a < 0.8 ? 0 : (b < 0.6 ? fifth - n : 0);
+        } else if (!c.bass && c.ms == MelodyStyle::Arpeggio) {
+            const int len = static_cast<int>(arp.size());
+            int k = i % len;
+            if (arpShape == 1) k = len - 1 - k;
+            if (arpShape == 2 && len > 1) {
+                k = i % (2 * len - 2);
+                if (k >= len) k = 2 * len - 2 - k;
+            }
+            v = arp[k];
+        } else if (!c.bass && c.ms == MelodyStyle::Hypnotic) {
+            v = cell[i % 3];
+        } else {
+            if (strong && a < rootEmph) {
+                cur = (d < octJump * 0.5) ? n : 0;
+            } else if (b < stepwise) {
+                const int sz = (d < 0.3 * c.complexity) ? 2 : 1;
+                cur += (cc < upBias) ? sz : -sz;
+            } else {
+                static const int leaps[6] = {2, -2, 3, -3, 4, -4};
+                if (d < octJump) cur += (cc < 0.5) ? n : -n;
+                else cur += leaps[std::min(5, static_cast<int>(cc * 6))];
+            }
+            cur = c.reflect(cur);
+            v = cur;
+        }
+        deg[i] = v;
+    }
+
+    // Internal repetition makes hooks memorable: echo the previous beat / half-bar.
+    for (int i = 0; i < steps; ++i) {
+        const double u = r.uniform();
+        if (c.bass) continue;
+        const int lag = c.ms == MelodyStyle::Hook ? 4 : (c.ms == MelodyStyle::Motif ? 8 : 0);
+        if (lag > 0 && i % 16 >= lag && u < 0.6) deg[i] = deg[i - lag];
+    }
+
+    // Call & response: bar 2 mirrors bar 1 around its first note and resolves home.
+    if (!c.bass && c.ms == MelodyStyle::CallResponse && c.motifBars == 2) {
+        for (int s = 0; s < 16; ++s) deg[16 + s] = c.reflect(2 * deg[0] - deg[s]);
+        for (int s = 12; s < 16; ++s) deg[16 + s] = 0;
+    }
+    return deg;
+}
+
+struct Cell {
+    bool on = false, accent = false, glide = false;
+    int deg = 0;
+};
+
+int nearestChordTone(int deg, int chordRoot, int n) {
+    static const int offs[3] = {0, 2, 4};
+    int best = deg, bestDist = 1 << 20;
+    for (int o : offs)
+        for (int oct = -3; oct <= 3; ++oct) {
+            const int cand = chordRoot + o + oct * n;
+            const int dist = std::abs(cand - deg);
+            if (dist < bestDist || (dist == bestDist && cand < best)) best = cand, bestDist = dist;
+        }
+    return best;
+}
+
+Pattern buildPattern(const Ctx& c, const Seeds& seeds) {
+    const MotifRhythm mr = makeRhythm(c, seeds.rhythm);
+    const std::vector<int> contour = makeContour(c, seeds.pitch);
+    Rng vr(seeds.variation);
+
+    const int bars = c.bars;
+    const int n = c.scale.size();
+    const double var = clamp01(c.p.variation);
+    int fifth = c.scale.degreeOfInterval(7);
+    if (fifth < 0) fifth = std::min(4, n - 1);
+    const int fourth = std::max(1, c.scale.degreeOfInterval(5));
+
+    double secA[4], secB[4];
+    for (int k = 0; k < 4; ++k) secA[k] = vr.uniform(), secB[k] = vr.uniform();
+
+    // EDM chord following: i-VI-III-VII (minor) or I-V-vi-IV (major), voiced near the root.
+    std::array<int, 4> prog{0, 0, 0, 0};
+    if (c.g.chordAware && n == 7) prog = c.scale.isMinorFlavoured() ? std::array<int, 4>{0, -2, 2, -1}
+                                                                     : std::array<int, 4>{0, -3, -2, 3};
+
+    std::vector<Cell> grid(static_cast<size_t>(bars) * 16);
+
+    for (int b = 0; b < bars; ++b) {
+        const int section = bars >= 4 ? (b * 4) / bars : (bars == 2 && b == 1 ? 3 : 0);
+        const int secStart = bars >= 4 ? (section * bars + 3) / 4 : b;
+        const int secLen = bars >= 4 ? std::max(1, bars / 4) : 1;
+        const int mb = b % c.motifBars;
+        const bool lastBar = (b == bars - 1);
+
+        double tog[16], pd[16], pdir[16];
+        for (int s = 0; s < 16; ++s) tog[s] = vr.uniform(), pd[s] = vr.uniform(), pdir[s] = vr.uniform();
+
+        Cell bar[16];
+        for (int s = 0; s < 16; ++s)
+            bar[s] = {mr.on[mb][s], mr.accent[mb][s], mr.glide[mb][s], contour[mb * 16 + s]};
+
+        // 1) Rhythmic variation (sections 2-4; section 1 always states the motif cleanly).
+        if (section >= 1) {
+            double rate = section == 1 ? (b % 2 == 1 ? 0.30 : 0.12) : (section == 2 ? 0.18 : 0.12);
+            rate *= var;
+            bool any = false;
+            for (int s = 0; s < 16; ++s) {
+                if (tog[s] < rate && (bar[s].on || c.prob[s] >= 0.12)) bar[s].on = !bar[s].on;
+                any = any || bar[s].on;
+            }
+            if (!any) bar[0].on = true;
+        }
+
+        // 2) Melodic development (section 3): shift the motif + neighbour-note ornaments.
+        if (section == 2 && !c.g.chordAware) {
+            const int opts[4] = {c.bass ? n : 2, fifth, c.bass ? fourth : n, c.bass ? 0 : -2};
+            const int shift = secB[2] < var ? opts[std::min(3, static_cast<int>(secA[2] * 4))] : 0;
+            const bool secondHalf = (b - secStart) >= secLen / 2;
+            for (int s = 0; s < 16; ++s) {
+                int d = bar[s].deg;
+                if (secondHalf || secLen == 1) d += shift;
+                if (pd[s] < 0.2 * var) d += pdir[s] < 0.5 ? -1 : 1;
+                bar[s].deg = c.reflect(d);
+            }
+        }
+
+        // 3) Chord following.
+        if (c.g.chordAware) {
+            const int cr = prog[b % 4];
+            for (int s = 0; s < 16; ++s) {
+                if (c.bass) bar[s].deg = c.reflect(bar[s].deg + cr);
+                else if (s % 4 == 0 && n == 7) bar[s].deg = c.reflect(nearestChordTone(bar[s].deg, cr, n));
+            }
+        }
+
+        // 4) Turnaround: a scale run that resolves into the downbeat of the loop.
+        if (lastBar && bars >= 2 && var > 0.05) {
+            int L = var > 0.5 ? 8 : 4;
+            const bool up = !c.bass && secA[3] < 0.5;
+            if (up) L = std::min(L, n);
+            L = std::min(L, c.hi);
+            for (int k = 0; k < L; ++k) {
+                const int s = 16 - L + k;
+                bar[s].on = true;
+                bar[s].glide = false;
+                bar[s].accent = (k == 0);
+                bar[s].deg = up ? (k - L) : (L - k);  // ends one step from the root
+            }
+        }
+
+        for (int s = 0; s < 16; ++s) grid[static_cast<size_t>(b) * 16 + s] = bar[s];
+    }
+
+    // Pitches
+    std::vector<int> pitch(grid.size());
+    for (size_t i = 0; i < grid.size(); ++i)
+        pitch[i] = std::clamp(c.scale.degreeToPitch(grid[i].deg, c.rootMidi), 0, 127);
+
+    // Chromatic approach notes: a half-step lead-in to a note a whole tone away.
+    Rng chrom(deriveSeed(seeds.pitch, kSaltChromatic));
+    for (size_t i = 0; i < grid.size(); ++i) {
+        const double u = chrom.uniform();
+        if (!c.p.allowChromatic || !grid[i].on || i % 4 == 0) continue;
+        size_t j = i + 1;
+        while (j < grid.size() && !grid[j].on) ++j;
+        if (j >= grid.size()) continue;
+        if (std::abs(pitch[j] - pitch[i]) == 2 && u < 0.15 + 0.35 * c.complexity)
+            pitch[i] += pitch[j] > pitch[i] ? 1 : -1;
+    }
+
+    // Timing, dynamics, articulation
+    Rng hr(seeds.humanise);
+    const double h = clamp01(c.p.humanise);
+    const int swingTicks = iround(c.swing * 10.0);  // max ~ a 60% shuffle on the 16ths
+    const int baseVel = 40 + iround(87.0 * clamp01(c.p.velocity));
+
+    Pattern out;
+    out.bars = bars;
+    out.bpm = c.p.bpm;
+    out.seeds = seeds;
+    for (size_t i = 0; i < grid.size(); ++i) {
+        const double ht = hr.uniform(), hv = hr.uniform();
+        if (!grid[i].on) continue;
+        const int s = static_cast<int>(i % 16);
+        int start = static_cast<int>(i) * kTicksPerStep + (s % 2 == 1 ? swingTicks : 0);
+        start = std::max(0, start + iround((ht - 0.5) * 2.0 * h * 5.0));
+        int vel = baseVel + (grid[i].accent ? iround(14.0 * c.g.accentAmount) : 0);
+        vel += iround((hv - 0.5) * 2.0 * h * 18.0);
+        Note nt;
+        nt.pitch = pitch[i];
+        nt.start = start;
+        nt.velocity = std::clamp(vel, 1, 127);
+        nt.glide = grid[i].glide;
+        nt.step = static_cast<int>(i);
+        out.notes.push_back(nt);
+    }
+
+    const bool isSub = c.bass && c.bs == BassStyle::Sub;
+    const double gate = isSub ? std::max(0.9, c.p.gate) : std::clamp(c.p.gate, 0.05, 1.0);
+    for (size_t k = 0; k < out.notes.size(); ++k) {
+        Note& nt = out.notes[k];
+        const bool hasNext = k + 1 < out.notes.size();
+        const int nextStart = hasNext ? out.notes[k + 1].start : out.lengthTicks();
+        const int gap = std::max(1, nextStart - nt.start);
+        const bool adjacent = hasNext && out.notes[k + 1].step == nt.step + 1;
+        if (nt.glide && adjacent && c.glide > 0.0) {
+            nt.length = gap;  // legato: sampler/synth slides when notes touch
+        } else {
+            nt.glide = false;
+            nt.length = std::clamp(iround(gap * gate), std::min(6, gap), gap);
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+Pattern generateWithSeeds(const GenerationParams& params, const Seeds& seeds) {
+    Ctx c(params);
+    return buildPattern(c, seeds);
+}
+
+Pattern generate(const GenerationParams& params) { return generateWithSeeds(params, Seeds::fromMaster(params.seed)); }
+
+Pattern regenerateRhythm(const GenerationParams& params, const Pattern& current, uint64_t newSeed, const LockSet& locks) {
+    Seeds s = current.seeds;
+    s.rhythm = deriveSeed(newSeed, 1);
+    return applyLocks(generateWithSeeds(params, s), current, locks);
+}
+
+Pattern regeneratePitch(const GenerationParams& params, const Pattern& current, uint64_t newSeed, const LockSet& locks) {
+    Seeds s = current.seeds;
+    s.pitch = deriveSeed(newSeed, 2);
+    return applyLocks(generateWithSeeds(params, s), current, locks);
+}
+
+Pattern generateVariation(const GenerationParams& params, const Pattern& current, uint64_t newSeed, const LockSet& locks) {
+    Seeds s = current.seeds;
+    s.variation = deriveSeed(newSeed, 3);
+    return applyLocks(generateWithSeeds(params, s), current, locks);
+}
+
+Pattern applyLocks(Pattern fresh, const Pattern& previous, const LockSet& locks) {
+    std::vector<Note> kept;
+    for (const Note& n : previous.notes)
+        if (n.locked || locks.bars.count(noteBar(n))) kept.push_back(n);
+    if (kept.empty()) return fresh;
+
+    std::vector<Note> out = kept;
+    for (const Note& n : fresh.notes) {
+        if (locks.bars.count(noteBar(n))) continue;
+        bool overlaps = false;
+        for (const Note& k : kept)
+            if (n.start < k.start + k.length && k.start < n.start + n.length) overlaps = true;
+        if (!overlaps) out.push_back(n);
+    }
+    std::sort(out.begin(), out.end(), [](const Note& a, const Note& b) { return a.start < b.start; });
+    for (size_t i = 0; i + 1 < out.size(); ++i)  // keep it monophonic
+        if (out[i].start + out[i].length > out[i + 1].start)
+            out[i].length = std::max(1, out[i + 1].start - out[i].start);
+    fresh.notes = std::move(out);
+    return fresh;
+}
+
+Pattern changeKey(const Pattern& p, const Scale& from, int fromRootMidi, const Scale& to, int toRootMidi) {
+    Pattern out = p;
+    const int n1 = from.size(), n2 = to.size();
+    for (Note& nt : out.notes) {
+        const int d = from.pitchToDegree(nt.pitch, fromRootMidi);
+        const int chromaticOffset = nt.pitch - from.degreeToPitch(d, fromRootMidi);
+        const int oct = floorDiv(d, n1);
+        const int idx = d - oct * n1;
+        const int idx2 = (idx * n2) / n1;  // proportional degree mapping between scale sizes
+        nt.pitch = std::clamp(to.degreeToPitch(oct * n2 + idx2, toRootMidi) + chromaticOffset, 0, 127);
+    }
+    return out;
+}
+
+Pattern transposeDegrees(const Pattern& p, const Scale& scale, int rootMidi, int degrees) {
+    Pattern out = p;
+    for (Note& nt : out.notes) {
+        const int d = scale.pitchToDegree(nt.pitch, rootMidi);
+        const int off = nt.pitch - scale.degreeToPitch(d, rootMidi);
+        nt.pitch = std::clamp(scale.degreeToPitch(d + degrees, rootMidi) + off, 0, 127);
+    }
+    return out;
+}
+
+}  // namespace fenix
