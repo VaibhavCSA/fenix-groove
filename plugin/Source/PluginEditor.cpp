@@ -13,13 +13,16 @@ void DragMidiTile::paint(juce::Graphics& g) {
     g.drawRoundedRectangle(r, 6.0f, 1.5f);
     g.setColour(text);
     g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
-    g.drawFittedText("DRAG MIDI\nINTO DAW", getLocalBounds(), juce::Justification::centred, 2);
+    const int n = selectedCount ? selectedCount() : 0;
+    g.drawFittedText(n > 0 ? "DRAG " + juce::String(n) + " NOTES\nINTO DAW" : juce::String("DRAG MIDI\nINTO DAW"), getLocalBounds(),
+                     juce::Justification::centred, 2);
 }
 
 void DragMidiTile::mouseDrag(const juce::MouseEvent& e) {
     if (dragging || e.getDistanceFromDragStart() < 4) return;
     dragging = true;
-    const auto file = proc.writeTempMidi();
+    const int n = selectedCount ? selectedCount() : 0;
+    const auto file = source ? proc.writeTempMidi(source(), n > 0 ? "selection" : "") : proc.writeTempMidi();
     if (file.existsAsFile())
         juce::DragAndDropContainer::performExternalDragDropOfFiles({file.getFullPathName()}, false, this,
                                                                     [this] { dragging = false; });
@@ -47,6 +50,8 @@ FenixGrooveEditor::FenixGrooveEditor(FenixGrooveProcessor& p)
     setupKnob(groove, params::groove, "GROOVE");
     setupKnob(variation, params::variation, "VARIATION");
     setupKnob(complexity, params::complexity, "COMPLEXITY");
+    setupKnob(range, params::range, "RANGE");
+    range.slider.setTooltip("Pitch spread. 0% = one note (flat line, rhythm only); ~50% = no octave jumps; 100% = full range.");
     setupKnob(humanise, params::humanise, "HUMANISE");
     setupKnob(gate, params::gate, "GATE");
     setupKnob(velocity, params::velocity, "VELOCITY");
@@ -99,9 +104,13 @@ FenixGrooveEditor::FenixGrooveEditor(FenixGrooveProcessor& p)
     status.setJustificationType(juce::Justification::centredRight);
     status.setColour(juce::Label::textColourId, textDim);
     status.setFont(juce::FontOptions(13.0f));
-    hint.setText("Double-click: add note  |  Drag: move  |  Drag right edge: resize  |  Right-click / Del: delete  |  "
-                 "Shift-click: lock note  |  Click bar number: lock bar  |  Edited notes are locked automatically  |  Space: play",
-                 juce::dontSendNotification);
+    defaultHint = "Ctrl+A: select all  |  Drag empty grid: box-select  |  Shift-click: add to selection  |  "
+                  "Ctrl+C / X / V / D: copy, cut, paste, duplicate  |  Drag notes OUT of the window: drop into DAW  |  "
+                  "Arrows: move  |  L: lock  |  Double-click: add/delete  |  Space: play";
+    hint.setText(defaultHint, juce::dontSendNotification);
+    roll.onMessage = [this](const juce::String& m) { flash(m); };
+    dragTile.source = [this] { return roll.exportPattern(); };
+    dragTile.selectedCount = [this] { return roll.selectionSize(); };
     hint.setColour(juce::Label::textColourId, textDim);
     hint.setFont(juce::FontOptions(11.0f));
     for (auto* l : {&transposeLabel, &status, &hint}) addAndMakeVisible(*l);
@@ -174,6 +183,21 @@ void FenixGrooveEditor::timerCallback() {
     status.setText(proc.describe(), juce::dontSendNotification);
     undoBtn.setEnabled(proc.canUndo());
     redoBtn.setEnabled(proc.canRedo());
+    if (hintFlashUntil != 0 && juce::Time::getMillisecondCounter() > hintFlashUntil) {
+        hintFlashUntil = 0;
+        hint.setColour(juce::Label::textColourId, textDim);
+        hint.setText(defaultHint, juce::dontSendNotification);
+    }
+    if (roll.selectionSize() != lastSelCount) {
+        lastSelCount = roll.selectionSize();
+        dragTile.repaint();
+    }
+}
+
+void FenixGrooveEditor::flash(const juce::String& message) {
+    hint.setColour(juce::Label::textColourId, accent2);
+    hint.setText(message, juce::dontSendNotification);
+    hintFlashUntil = juce::Time::getMillisecondCounter() + 4000;
 }
 
 void FenixGrooveEditor::exportFile(bool wav) {
@@ -203,7 +227,7 @@ bool FenixGrooveEditor::keyPressed(const juce::KeyPress& k) {
         playBtn.setToggleState(!playBtn.getToggleState(), juce::sendNotification);
         return true;
     }
-    return false;
+    return roll.keyPressed(k);  // Ctrl+A / C / V etc. work even if the piano roll isn't focused
 }
 
 void FenixGrooveEditor::paint(juce::Graphics& g) {
@@ -253,14 +277,14 @@ void FenixGrooveEditor::resized() {
 
     // Row 2: knobs + BPM
     auto row2 = juce::Rectangle<int>(20, 132, getWidth() - 40, 96);
-    for (auto* k : {&density, &swing, &groove, &variation, &complexity, &humanise, &gate, &velocity, &glide}) {
-        auto col = row2.removeFromLeft(84);
+    for (auto* k : {&density, &swing, &groove, &variation, &complexity, &range, &humanise, &gate, &velocity, &glide}) {
+        auto col = row2.removeFromLeft(78);
         k->label.setBounds(col.removeFromTop(16));
         k->slider.setBounds(col);
     }
     row2.removeFromLeft(18);
     for (auto* k : {&level, &tone}) {
-        auto col = row2.removeFromLeft(76);
+        auto col = row2.removeFromLeft(70);
         k->label.setBounds(col.removeFromTop(16));
         k->slider.setBounds(col);
     }
@@ -269,7 +293,7 @@ void FenixGrooveEditor::resized() {
     bpm.label.setBounds(bpmCol.removeFromTop(16));
     bpm.slider.setBounds(bpmCol);
     row2.removeFromLeft(16);
-    auto fillCol = row2.removeFromLeft(150).withTrimmedTop(18);
+    auto fillCol = row2.removeFromLeft(140).withTrimmedTop(18);
     fill.label.setBounds(fillCol.removeFromTop(18));
     fill.box.setBounds(fillCol.removeFromTop(28));
 

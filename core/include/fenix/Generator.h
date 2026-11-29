@@ -42,6 +42,7 @@ struct GenerationParams {
     double groove = 0.5;      // <0.5 straighter, >0.5 more syncopated
     double variation = 0.5;   // phrase development amount (0 = strict loop)
     double complexity = 0.5;  // interval range / motif length
+    double range = 1.0;       // pitch spread: 0 = one note (flat line), low = no octave jumps, 1 = full range
     int octave = 0;           // -2..+2
     double humanise = 0.1;    // timing + velocity drift
     double gate = 0.8;        // note length as fraction of gap

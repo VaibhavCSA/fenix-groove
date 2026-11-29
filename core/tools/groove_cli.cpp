@@ -57,7 +57,7 @@ void usage() {
                  "  --mode bass|melody                --style <rolling|offbeat|...|hook|arpeggio|...>\n"
                  "  --key A  --scale minor|major|dorian|phrygian|phrygiandominant|...|minorpent|blues\n"
                  "  --bars 4|8|16  --seed N  --bpm 126  --octave -1\n"
-                 "  --density --swing --groove --variation --complexity --humanise --gate --velocity --glide (0..1)\n"
+                 "  --density --swing --groove --variation --complexity --humanise --gate --velocity --glide --range (0..1; range 0 = one-note flat line)\n"
                  "  --chromatic   allow chromatic approach notes\n"
                  "  --fill auto|none|run|octavebounce|stutter|dropout|approach|pickup\n"
                  "  --out file.mid\n";
@@ -95,6 +95,7 @@ int main(int argc, char** argv) {
             else if (a == "--groove") p.groove = std::stod(val());
             else if (a == "--variation") p.variation = std::stod(val());
             else if (a == "--complexity") p.complexity = std::stod(val());
+            else if (a == "--range") p.range = std::stod(val());
             else if (a == "--humanise") p.humanise = std::stod(val());
             else if (a == "--gate") p.gate = std::stod(val());
             else if (a == "--velocity") p.velocity = std::stod(val());

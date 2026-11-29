@@ -52,7 +52,7 @@ struct Ctx {
     bool bass;
     BassStyle bs;
     MelodyStyle ms;
-    double density, swing, complexity, glide;
+    double density, swing, complexity, glide, range;
     Scale scale;
     int rootMidi;
     int motifBars;
@@ -73,6 +73,7 @@ struct Ctx {
         density = clamp01(params.density + sg.densityBias);  // "None" row has zero biases
         complexity = clamp01(params.complexity + sg.complexityBias);
         glide = clamp01(params.glide + sg.glideBias);
+        range = clamp01(params.range);
         swing = params.swing < 0.0 ? clamp01(g.defaultSwing + sg.swingBias) : clamp01(params.swing);
         bars = std::clamp(params.bars, 1, 64);
 
@@ -161,7 +162,7 @@ std::vector<int> makeContour(const Ctx& c, uint64_t seed) {
     const double stepwise = c.g.stepwiseBias * (1.0 - 0.4 * c.complexity) *
                             (!c.bass && c.ms == MelodyStyle::Pluck ? 1.2 : 1.0) *
                             (!c.bass && c.ms == MelodyStyle::Lead ? 0.8 : 1.0);
-    const double octJump = c.g.octaveJump * (acid ? 1.8 : 1.0) * (0.5 + c.complexity);
+    const double octJump = c.g.octaveJump * (acid ? 1.8 : 1.0) * (0.5 + c.complexity) * c.range;
     const double rootEmph = c.g.rootEmphasis * (c.bass ? 1.0 : 0.6);
     const double upBias = progressive ? 0.65 : 0.5;
 
@@ -491,11 +492,36 @@ Pattern buildPattern(const Ctx& c, const Seeds& seeds) {
     return out;
 }
 
+// RANGE knob: squeeze every pitch into a window of scale degrees around the root.
+// Applied after generation, so the rhythm (and every random draw) is identical at any
+// setting - turning RANGE only changes pitches. 1.0 is a no-op (keeps golden hashes).
+void applyRange(Pattern& p, const Ctx& c) {
+    if (c.range >= 1.0) return;
+    const int n = c.scale.size();
+    const int span = iround(c.range * (c.hi - c.lo));  // window width in scale degrees
+    const int wLo = std::max(c.lo, -(span / 3));        // a little room below the root, more above
+    const int wHi = wLo + span;
+    for (Note& note : p.notes) {
+        int d = c.scale.pitchToDegree(note.pitch, c.rootMidi);
+        if (span >= n) {  // wide enough to keep the note name: fold by octaves
+            while (d > wHi) d -= n;
+            while (d < wLo) d += n;
+        }
+        d = std::clamp(d, wLo, wHi);  // narrower: snap to the nearest note in the window
+        note.pitch = std::clamp(c.scale.degreeToPitch(d, c.rootMidi), 0, 127);
+    }
+    // Repeated same-pitch notes shouldn't glide into each other.
+    for (size_t i = 0; i + 1 < p.notes.size(); ++i)
+        if (p.notes[i].pitch == p.notes[i + 1].pitch) p.notes[i].glide = false;
+}
+
 }  // namespace
 
 Pattern generateWithSeeds(const GenerationParams& params, const Seeds& seeds) {
     Ctx c(params);
-    return buildPattern(c, seeds);
+    Pattern p = buildPattern(c, seeds);
+    applyRange(p, c);
+    return p;
 }
 
 Pattern generate(const GenerationParams& params) { return generateWithSeeds(params, Seeds::fromMaster(params.seed)); }

@@ -25,7 +25,7 @@ bool feq(double a, double b) { return juce::exactlyEqual(a, b); }  // snapshot c
 bool sameShape(const GenerationParams& a, const GenerationParams& b) {
     return a.genre == b.genre && a.subgenre == b.subgenre && a.mode == b.mode && a.bassStyle == b.bassStyle &&
            a.melodyStyle == b.melodyStyle && a.bars == b.bars && feq(a.density, b.density) && feq(a.swing, b.swing) &&
-           feq(a.groove, b.groove) && feq(a.variation, b.variation) && feq(a.complexity, b.complexity) &&
+           feq(a.groove, b.groove) && feq(a.variation, b.variation) && feq(a.complexity, b.complexity) && feq(a.range, b.range) &&
            feq(a.humanise, b.humanise) && feq(a.gate, b.gate) && feq(a.velocity, b.velocity) && feq(a.glide, b.glide) &&
            a.allowChromatic == b.allowChromatic && a.fill == b.fill;
 }
@@ -77,6 +77,7 @@ GenerationParams FenixGrooveProcessor::readParams() const {
     p.groove = pv(apvts, params::groove);
     p.variation = pv(apvts, params::variation);
     p.complexity = pv(apvts, params::complexity);
+    p.range = pv(apvts, params::range);
     p.octave = static_cast<int>(pv(apvts, params::octave));
     p.humanise = pv(apvts, params::humanise);
     p.gate = pv(apvts, params::gate);
@@ -225,16 +226,22 @@ juce::String FenixGrooveProcessor::describe() const {
 
 // ---------------------------------------------------------------------------
 // Export
-juce::File FenixGrooveProcessor::writeTempMidi() {
+juce::File FenixGrooveProcessor::writeTempMidi() { return writeTempMidi(getPattern(), {}); }
+
+juce::File FenixGrooveProcessor::writeTempMidi(const Pattern& pat, const juce::String& tag) {
     const auto p = readParams();
     const bool flats = prefersFlats(p.key, p.scale);
     juce::String name = "FENIX GROOVE " + juce::String(p.mode == Mode::Bassline ? "Bass " : "Melody ") +
-                        pitchClassName(p.key, flats) + " " + scaleName(p.scale) + " " + juce::String(p.bars) + "bar " +
-                        juce::String(juce::roundToInt(currentBpm.load())) + "bpm.mid";
+                        pitchClassName(p.key, flats) + " " + scaleName(p.scale) + " " + juce::String(pat.bars) + "bar " +
+                        juce::String(juce::roundToInt(currentBpm.load())) + "bpm" + (tag.isNotEmpty() ? " " + tag : "") + ".mid";
     auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("FenixGroove");
     dir.createDirectory();
     auto f = dir.getChildFile(juce::File::createLegalFileName(name));
-    return exportMidi(f) ? f : juce::File();
+    Pattern out = pat;
+    out.bpm = currentBpm.load();
+    const auto bytes = toMidiBytes(out, "FEN!X GROOVE");
+    f.deleteFile();
+    return f.replaceWithData(bytes.data(), bytes.size()) ? f : juce::File();
 }
 
 bool FenixGrooveProcessor::exportMidi(const juce::File& file) {

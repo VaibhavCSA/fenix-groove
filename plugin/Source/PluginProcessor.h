@@ -58,7 +58,8 @@ public:
     bool canUndo() const { return !undoStack.empty(); }
     bool canRedo() const { return !redoStack.empty(); }
 
-    juce::File writeTempMidi();
+    juce::File writeTempMidi();                                   // whole pattern
+    juce::File writeTempMidi(const fenix::Pattern& p, const juce::String& tag);  // e.g. a selection
     bool exportMidi(const juce::File& file);
     bool exportWav(const juce::File& file);
 

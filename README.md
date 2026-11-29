@@ -21,6 +21,12 @@ ctest --test-dir build -C Release --output-on-failure  # engine tests + plugin s
 ```
 Windows needs Visual Studio 2022 or newer with the *Desktop development with C++* workload.
 
+## Piano roll shortcuts
+Ctrl+A select all · drag on empty grid to box-select · Shift/Ctrl-click add/remove · Ctrl+C / X / V / D copy, cut, paste, duplicate · arrows move (Shift+Up/Down = octave) · L lock · Del delete · double-click add/delete.
+**To get notes into your DAW, drag the selected notes out of the plugin window** (or use the DRAG tile). DAWs don't accept note pastes from plugins, so drag-and-drop is the standard way. On Windows, Ctrl+C also puts a .mid file on the clipboard.
+
+**RANGE** knob: 100% = full range, ~50% = no octave jumps, 0% = one-note flat line (rhythm only).
+
 ## Status (v0.3)
 Done: spec §2 items 1–4 and 7–13, §5, §6, §7. This includes all generation controls and actions, lock notes/bars, undo/redo, host tempo sync, MIDI drag-and-drop, MIDI and WAV export, and saved state.
 Waiting on the rest of the spec (§8 onward): importing your own bass/synth sample and auto-detecting its root note (spec items 5–6). Until then, playback and WAV export use the built-in preview synth.

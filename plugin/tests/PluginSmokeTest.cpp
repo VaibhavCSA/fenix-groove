@@ -2,11 +2,13 @@
 // and checks the things a producer would notice. Exit code 0 = all good.
 //   FenixGrooveSmokeTest [screenshot.png]
 #include <cmath>
+#include <set>
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "../Source/Parameters.h"
+#include "../Source/PianoRoll.h"
 #include "../Source/PluginProcessor.h"
 #include "fenix/Analysis.h"
 #include "fenix/MidiFile.h"
@@ -127,10 +129,10 @@ int main(int argc, char** argv) {
     tmp.createDirectory();
     const auto mid = tmp.getChildFile("out.mid");
     check(proc->exportMidi(mid), "Export MIDI writes a file");
-    juce::MemoryBlock mb;
-    mid.loadFileAsData(mb);
-    const auto* bytes = static_cast<const uint8_t*>(mb.getData());
-    const auto im = fenix::parseMidi(std::vector<uint8_t>(bytes, bytes + mb.getSize()));
+    juce::MemoryBlock data;
+    mid.loadFileAsData(data);
+    const auto* bytes = static_cast<const uint8_t*>(data.getData());
+    const auto im = fenix::parseMidi(std::vector<uint8_t>(bytes, bytes + data.getSize()));
     check(im.ok && im.notes.size() == proc->getPattern().notes.size(), "exported MIDI contains every note");
     check(proc->writeTempMidi().existsAsFile(), "drag-and-drop temp MIDI file is created");
 
@@ -157,6 +159,24 @@ int main(int argc, char** argv) {
             check(!proc->getPattern().notes.empty(), juce::String("generates: ") + params::genreNames()[g] + (m ? " melody" : " bass"));
         }
 
+    // 8b. RANGE at 0 turns the line into one repeated note, keeping the rhythm
+    {
+        proc->syncParametersNow();
+        const auto beforeRange = proc->getPattern();
+        setParam(*proc, params::range, 0.0f);
+        proc->syncParametersNow();
+        const auto flat = proc->getPattern();
+        std::set<int> pitches;
+        for (const auto& n : flat.notes)
+            if (!n.locked) pitches.insert(n.pitch);  // locked (edited) notes are kept on purpose
+        check(pitches.size() == 1, "RANGE 0% gives a one-note flat line (unlocked notes)");
+        bool rangeRhythm = flat.notes.size() == beforeRange.notes.size();
+        for (size_t i = 0; rangeRhythm && i < flat.notes.size(); ++i) rangeRhythm = flat.notes[i].start == beforeRange.notes[i].start;
+        check(rangeRhythm, "RANGE keeps the rhythm unchanged");
+        setParam(*proc, params::range, 1.0f);
+        proc->syncParametersNow();
+    }
+
     // 9. Editor opens, lays out and renders (and optional screenshot)
     {
         setParam(*proc, params::genre, 1.0f);
@@ -166,6 +186,33 @@ int main(int argc, char** argv) {
         proc->syncParametersNow();
         std::unique_ptr<juce::AudioProcessorEditor> ed(proc->createEditor());
         check(ed != nullptr && ed->getWidth() > 800, "editor opens at full size");
+
+        // 10. Select all / copy / delete / paste, driven through the editor's keyboard handling
+        PianoRoll* roll = nullptr;
+        for (auto* c : ed->getChildren())
+            if (auto* pr = dynamic_cast<PianoRoll*>(c)) roll = pr;
+        check(roll != nullptr, "piano roll is present");
+        if (roll != nullptr) {
+            const auto cmd = juce::ModifierKeys::commandModifier;
+            const size_t n = proc->getPattern().notes.size();
+            ed->keyPressed(juce::KeyPress('a', cmd, 0));
+            check(roll->selectionSize() == static_cast<int>(n), "Ctrl+A selects every note");
+            check(roll->exportPattern().notes.size() == n, "selection exports every note for drag-to-DAW");
+            const auto selFile = proc->writeTempMidi(roll->exportPattern(), "selection");
+            const auto im2 = fenix::parseMidi([&] {
+                juce::MemoryBlock selData;
+                selFile.loadFileAsData(selData);
+                return std::vector<uint8_t>(static_cast<const uint8_t*>(selData.getData()), static_cast<const uint8_t*>(selData.getData()) + selData.getSize());
+            }());
+            check(im2.ok && im2.notes.size() == n, "selection .mid file contains the selected notes");
+            ed->keyPressed(juce::KeyPress('c', cmd, 0));
+            ed->keyPressed(juce::KeyPress(juce::KeyPress::deleteKey));
+            check(proc->getPattern().notes.empty(), "Delete removes the selection");
+            ed->keyPressed(juce::KeyPress('v', cmd, 0));
+            check(proc->getPattern().notes.size() == n, "Ctrl+V pastes the copied notes back");
+            ed->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
+            ed->keyPressed(juce::KeyPress('a', cmd, 0));
+        }
         const auto img = ed->createComponentSnapshot(ed->getLocalBounds(), true, 1.0f);
         check(img.isValid(), "editor renders");
         if (screenshot.isNotEmpty()) {

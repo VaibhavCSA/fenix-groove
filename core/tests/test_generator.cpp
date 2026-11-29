@@ -428,3 +428,46 @@ TEST("tempo is a recommendation only: any BPM is accepted and written") {
     p.bpm = 87.5;  // far outside 130-150
     CHECK(std::abs(parseMidi(toMidiBytes(generate(p))).bpm - 87.5) < 0.01);
 }
+
+TEST("range: 0 gives a flat line on the root with the exact same rhythm") {
+    for (int g = 0; g < 3; ++g)
+        for (int m = 0; m < 2; ++m) {
+            GenerationParams gp;
+            gp.genre = static_cast<Genre>(g);
+            gp.mode = m == 0 ? Mode::Bassline : Mode::Melody;
+            gp.seed = 99;
+            gp.bars = 8;
+            const Pattern full = generate(gp);
+            gp.range = 0.0;
+            const Pattern flat = generate(gp);
+            CHECK(flat.notes.size() == full.notes.size());
+            const int root = baseRootMidi(gp.mode, gp.key, gp.octave);
+            for (size_t i = 0; i < flat.notes.size() && i < full.notes.size(); ++i) {
+                CHECK(flat.notes[i].pitch == root);
+                CHECK(flat.notes[i].start == full.notes[i].start);
+                CHECK(flat.notes[i].length == full.notes[i].length);
+            }
+        }
+}
+
+TEST("range: below an octave there are no octave jumps, and notes stay in scale") {
+    for (uint64_t seed = 1; seed <= 30; ++seed) {
+        GenerationParams gp;
+        gp.genre = Genre::Techno;
+        gp.seed = seed;
+        gp.bars = 8;
+        gp.complexity = 1.0;
+        for (double r : {1.0, 0.75, 0.5, 0.3, 0.1, 0.0}) {
+            gp.range = r;
+            const Pattern p = generate(gp);
+            int lo = 127, hi = 0, maxLeap = 0;
+            for (size_t i = 0; i < p.notes.size(); ++i) {
+                lo = std::min(lo, p.notes[i].pitch), hi = std::max(hi, p.notes[i].pitch);
+                if (i) maxLeap = std::max(maxLeap, std::abs(p.notes[i].pitch - p.notes[i - 1].pitch));
+            }
+            if (r <= 0.5) CHECK(maxLeap < 12 && hi - lo < 12);  // whole line fits inside one octave
+            if (r <= 0.0) CHECK(hi == lo);
+            CHECK(countOutOfScale(p, Scale(gp.key, gp.scale)) == 0);
+        }
+    }
+}

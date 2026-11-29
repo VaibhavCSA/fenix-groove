@@ -20,6 +20,7 @@ FENIX_ID(swing)
 FENIX_ID(groove)
 FENIX_ID(variation)
 FENIX_ID(complexity)
+FENIX_ID(range)
 FENIX_ID(octave)
 FENIX_ID(humanise)
 FENIX_ID(gate)
@@ -88,6 +89,7 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout() {
     knob(groove, "Groove", 0.5f);
     knob(variation, "Variation", 0.5f);
     knob(complexity, "Complexity", 0.5f);
+    knob(range, "Range", 1.0f);  // pitch spread: 0 = one-note flat line
     l.add(std::make_unique<AudioParameterInt>(ParameterID{octave, 1}, "Octave", -2, 2, 0));
     knob(humanise, "Humanise", 0.1f);
     knob(gate, "Gate", 0.8f);

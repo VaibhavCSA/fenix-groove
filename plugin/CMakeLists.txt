@@ -34,7 +34,8 @@ juce_add_plugin(FenixGroove
 target_sources(FenixGroove PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
-    Source/PianoRoll.cpp)
+    Source/PianoRoll.cpp
+    Source/SystemClipboardFiles.cpp)
 
 target_compile_definitions(FenixGroove PUBLIC
     JUCE_WEB_BROWSER=0

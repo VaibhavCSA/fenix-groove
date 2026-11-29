@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include "FenixLookAndFeel.h"
@@ -8,12 +10,16 @@
 
 // Drag this tile straight into a DAW track: it writes a .mid to a temp folder and
 // hands the file to the OS (works in FL Studio / Ableton without MIDI-out routing).
+// Drags the piano-roll selection if there is one, otherwise the whole pattern.
 class DragMidiTile final : public juce::Component {
 public:
     explicit DragMidiTile(FenixGrooveProcessor& p) : proc(p) { setMouseCursor(juce::MouseCursor::DraggingHandCursor); }
     void paint(juce::Graphics& g) override;
     void mouseDrag(const juce::MouseEvent& e) override;
     void mouseUp(const juce::MouseEvent&) override { dragging = false; }
+
+    std::function<fenix::Pattern()> source;  // what to export (set by the editor)
+    std::function<int()> selectedCount;      // 0 = whole pattern
 
 private:
     FenixGrooveProcessor& proc;
@@ -53,7 +59,7 @@ private:
     fenixui::LookAndFeel lnf;
 
     Choice genre, subgenre, mode, style, key, scale, length, fill;
-    Knob density, swing, groove, variation, complexity, humanise, gate, velocity, glide, level, tone;
+    Knob density, swing, groove, variation, complexity, range, humanise, gate, velocity, glide, level, tone;
     Knob octave, seed, bpm;
     juce::ToggleButton syncBpm{"Sync BPM"}, chromatic{"Chromatic"};
     std::unique_ptr<APVTS::ButtonAttachment> syncAtt, chromAtt;
@@ -62,6 +68,10 @@ private:
         downBtn{"-"}, upBtn{"+"}, undoBtn{"UNDO"}, redoBtn{"REDO"}, playBtn{"PLAY"}, midiBtn{"EXPORT MIDI"},
         wavBtn{"EXPORT WAV"};
     juce::Label transposeLabel, status, hint;
+    juce::String defaultHint;
+    juce::uint32 hintFlashUntil = 0;
+    int lastSelCount = -1;
+    void flash(const juce::String& message);
     DragMidiTile dragTile;
     PianoRoll roll;
     std::unique_ptr<juce::FileChooser> chooser;
