@@ -2,6 +2,7 @@
 // and checks the things a producer would notice. Exit code 0 = all good.
 //   FenixGrooveSmokeTest [screenshot.png]
 #include <cmath>
+#include <algorithm>
 #include <map>
 #include <set>
 
