@@ -26,6 +26,7 @@ FENIX_ID(gate)
 FENIX_ID(velocity)
 FENIX_ID(glide)
 FENIX_ID(chromatic)
+FENIX_ID(fill)
 FENIX_ID(syncBpm)
 FENIX_ID(bpm)
 FENIX_ID(seed)
@@ -93,6 +94,7 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout() {
     knob(velocity, "Velocity", 0.75f);
     knob(glide, "Glide", 0.5f);
     l.add(std::make_unique<AudioParameterBool>(ParameterID{chromatic, 1}, "Chromatic Notes", false));
+    choice(fill, "Fill", {"Auto", "None", "Run", "Octave Bounce", "Stutter", "Drop-out", "Approach", "Pickup"}, 0);
     l.add(std::make_unique<AudioParameterBool>(ParameterID{syncBpm, 1}, "Sync BPM to Host", true));
     l.add(std::make_unique<AudioParameterFloat>(ParameterID{bpm, 1}, "BPM", NormalisableRange<float>(60.0f, 200.0f, 0.1f), 126.0f));
     l.add(std::make_unique<AudioParameterInt>(ParameterID{seed, 1}, "Seed", 1, 999999, 1));

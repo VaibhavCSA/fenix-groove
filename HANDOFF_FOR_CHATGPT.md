@@ -19,6 +19,11 @@
 - **CI (GitHub Actions, run 46231146375, all green):** engine tests pass on Windows/MSVC, macOS/Apple Clang and Linux/GCC, so golden hashes match and seeds are portable. Windows VST3 + Standalone and macOS universal VST3 + AU + app both build, pass the smoke test, and pass **pluginval at strictness 10** (all 12 test groups). Installable artifacts are published per run.
 - **Not verified yet:** loading in FL Studio / Ableton on Vaibhav's machine (needs a human ear and eyes).
 
+## v0.3.1: smarter phrase endings (user feedback: "the last bar always has the same notes")
+- Root cause: the turnaround was one fixed rule (a 4/8-step scale run in the last bar of every pattern).
+- Fix: a `FillType` system with 6 fills (Run, Octave Bounce, Stutter, Drop-out, Approach, Pickup), plus None/Auto. Auto is genre-weighted and drawn from the variation seed, so the VARIATION button re-rolls it. 8+ bar patterns get a lighter mid-phrase fill. Drop-outs cut off ringing notes. New FILL selector in the plugin; the fill used is shown in the status bar.
+- Golden hashes were deliberately re-frozen (engine output changed). Saved projects are unaffected because they store notes.
+
 ## Open decisions for the planner
 1. **Spec §8+ is missing.** The document was truncated at "Integrated Sam…". This is needed for the sample engine (spec items 5–6) and anything else after §8.
 2. Code signing / notarisation for macOS (and optionally Windows) before sharing builds with anyone.

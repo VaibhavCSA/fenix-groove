@@ -11,6 +11,21 @@
 
 namespace fenix {
 
+// How a phrase ends. Real producers vary this constantly; a fixed run every time
+// is what makes generated loops sound robotic.
+enum class FillType {
+    Auto,          // genre-weighted choice from the variation seed (press VARIATION for another)
+    None,          // keep the motif, no fill
+    Run,           // scale run up/down that resolves into the downbeat
+    OctaveBounce,  // root/octave 16ths (techno, big room)
+    Stutter,       // repeat the last note as 16ths, accent on the last hit
+    DropOut,       // silence before the downbeat so the "1" hits harder (tech house)
+    Approach,      // one or two notes leading into the root from above/below
+    Pickup,        // 5th-below then leading note into the root
+    Count
+};
+const char* fillName(FillType f);
+
 struct GenerationParams {
     Genre genre = Genre::TechHouse;
     Subgenre subgenre = Subgenre::None;
@@ -34,6 +49,7 @@ struct GenerationParams {
     double glide = 0.5;       // 0.5 = genre default slide amount
     double bpm = 124.0;       // stored in the pattern / MIDI file
     bool allowChromatic = false;  // chromatic approach notes
+    FillType fill = FillType::Auto;  // phrase-ending fill (8+ bars also get a lighter mid-phrase fill)
     uint64_t seed = 1;
 };
 

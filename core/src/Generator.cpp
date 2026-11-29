@@ -26,6 +26,11 @@ Seeds Seeds::fromMaster(uint64_t master) {
     return {deriveSeed(master, 1), deriveSeed(master, 2), deriveSeed(master, 3), deriveSeed(master, 4)};
 }
 
+const char* fillName(FillType f) {
+    static const char* n[] = {"Auto", "None", "Run", "Octave Bounce", "Stutter", "Drop-out", "Approach", "Pickup"};
+    return n[static_cast<int>(f)];
+}
+
 int baseRootMidi(Mode mode, int key, int octave) {
     key = floorMod(key, 12);
     int base = (mode == Mode::Bassline) ? 36 + key - (key > 5 ? 12 : 0)   // F#1 .. F2
@@ -225,7 +230,98 @@ std::vector<int> makeContour(const Ctx& c, uint64_t seed) {
 struct Cell {
     bool on = false, accent = false, glide = false;
     int deg = 0;
+    bool rest = false;  // deliberate silence: the previous note must stop here
 };
+
+// Genre-weighted fill choice. Order: None, Run, OctaveBounce, Stutter, DropOut, Approach, Pickup.
+FillType chooseFill(const Ctx& c, double var, double u, bool light) {
+    if (var <= 0.05) return FillType::None;
+    if (c.p.fill != FillType::Auto) {
+        if (!light || c.p.fill == FillType::None) return c.p.fill;
+        // mid-phrase fills stay subtle even when the user forces a style
+        return c.p.fill == FillType::Run || c.p.fill == FillType::OctaveBounce ? FillType::Approach : c.p.fill;
+    }
+    static const double table[3][7] = {
+        {1.0, 1.0, 3.0, 3.0, 2.0, 2.0, 1.0},  // Techno: bounce + stutter, hypnotic
+        {1.0, 1.5, 1.0, 2.0, 3.0, 3.0, 3.0},  // Tech House: drop-outs, approaches, pickups
+        {0.5, 3.0, 3.0, 1.0, 2.0, 1.0, 2.0},  // EDM: runs + bounces build energy
+    };
+    double w[7];
+    for (int i = 0; i < 7; ++i) w[i] = table[static_cast<int>(c.p.genre)][i];
+    w[0] *= 0.5 + 2.0 * (1.0 - var);           // less variation -> more often no fill
+    if (!c.bass) w[2] *= 0.4;                   // octave bounce is mostly a bass move
+    if (light) w[0] *= 2.0, w[1] = 0.0, w[2] = 0.0;  // half-way fills are small gestures
+    double total = 0;
+    for (double x : w) total += x;
+    double pick = u * total;
+    for (int i = 0; i < 7; ++i) {
+        if (pick < w[i]) return static_cast<FillType>(i + 1);
+        pick -= w[i];
+    }
+    return FillType::None;
+}
+
+int fillLength(FillType f, double var, double u, bool light) {
+    int L = 0;
+    switch (f) {
+        case FillType::Run:
+        case FillType::OctaveBounce: L = (var > 0.5 || u < 0.4) ? 8 : 4; break;
+        case FillType::Stutter: L = 2 + static_cast<int>(u * 3.0); break;  // 2..4
+        case FillType::DropOut: L = u < 0.5 ? 4 : 8; break;
+        case FillType::Approach: L = u < 0.5 ? 1 : 2; break;
+        case FillType::Pickup: L = 2; break;
+        default: L = 0; break;
+    }
+    return light ? std::max(L > 0 ? 1 : 0, L / 2) : L;
+}
+
+void applyFill(Cell bar[16], FillType f, int L, double dir, bool bass, int n, int fifth) {
+    if (L <= 0) return;
+    const int from = 16 - L;
+    switch (f) {
+        case FillType::Run: {
+            const bool up = bass ? dir < 0.35 : dir < 0.5;
+            if (up) L = std::min(L, bass ? 4 : n);
+            for (int k = 0; k < L; ++k) {
+                Cell& x = bar[16 - L + k];
+                x = {true, k == 0, false, up ? (k - L) : (L - k)};  // lands one step from the root
+            }
+            break;
+        }
+        case FillType::OctaveBounce:
+            for (int k = 0; k < L; ++k) {
+                const bool high = ((k + (dir < 0.5 ? 1 : 0)) % 2) == 1;
+                bar[from + k] = {true, high, false, high ? n : 0};
+            }
+            break;
+        case FillType::Stutter: {
+            int d = 0;
+            for (int s = from - 1; s >= 0; --s)
+                if (bar[s].on) {
+                    d = bar[s].deg;
+                    break;
+                }
+            for (int k = 0; k < L; ++k) bar[from + k] = {true, k == L - 1, false, d};
+            break;
+        }
+        case FillType::DropOut:
+            for (int s = from; s < 16; ++s) bar[s].on = false, bar[s].rest = true;
+            if (L == 8 && dir < 0.5) bar[15] = {true, true, false, -1};  // lone pickup after the gap
+            break;
+        case FillType::Approach: {
+            const int side = dir < 0.5 ? -1 : 1;
+            for (int s = from; s < 16; ++s) bar[s].on = false;
+            if (L == 2) bar[14] = {true, false, false, 2 * side};
+            bar[15] = {true, true, false, side};
+            break;
+        }
+        case FillType::Pickup:
+            bar[14] = {true, false, false, fifth - n};
+            bar[15] = {true, true, false, -1};
+            break;
+        default: break;
+    }
+}
 
 int nearestChordTone(int deg, int chordRoot, int n) {
     static const int offs[3] = {0, 2, 4};
@@ -251,8 +347,16 @@ Pattern buildPattern(const Ctx& c, const Seeds& seeds) {
     if (fifth < 0) fifth = std::min(4, n - 1);
     const int fourth = std::max(1, c.scale.degreeOfInterval(5));
 
-    double secA[4], secB[4];
+    double secA[4], secB[4], fd[6];
     for (int k = 0; k < 4; ++k) secA[k] = vr.uniform(), secB[k] = vr.uniform();
+    for (double& x : fd) x = vr.uniform();
+
+    // Phrase endings: one at the end, a lighter one half-way through 8+ bar patterns.
+    const FillType endFill = bars >= 2 ? chooseFill(c, var, fd[0], false) : FillType::None;
+    const int endLen = fillLength(endFill, var, fd[1], false);
+    const FillType midFill = bars >= 8 ? chooseFill(c, var, fd[3], true) : FillType::None;
+    const int midLen = fillLength(midFill, var, fd[4], true);
+    const int midBar = bars / 2 - 1;
 
     // EDM chord following: i-VI-III-VII (minor) or I-V-vi-IV (major), voiced near the root.
     std::array<int, 4> prog{0, 0, 0, 0};
@@ -309,20 +413,9 @@ Pattern buildPattern(const Ctx& c, const Seeds& seeds) {
             }
         }
 
-        // 4) Turnaround: a scale run that resolves into the downbeat of the loop.
-        if (lastBar && bars >= 2 && var > 0.05) {
-            int L = var > 0.5 ? 8 : 4;
-            const bool up = !c.bass && secA[3] < 0.5;
-            if (up) L = std::min(L, n);
-            L = std::min(L, c.hi);
-            for (int k = 0; k < L; ++k) {
-                const int s = 16 - L + k;
-                bar[s].on = true;
-                bar[s].glide = false;
-                bar[s].accent = (k == 0);
-                bar[s].deg = up ? (k - L) : (L - k);  // ends one step from the root
-            }
-        }
+        // 4) Phrase-ending fills.
+        if (lastBar) applyFill(bar, endFill, endLen, fd[2], c.bass, n, fifth);
+        else if (bars >= 8 && b == midBar) applyFill(bar, midFill, midLen, fd[5], c.bass, n, fifth);
 
         for (int s = 0; s < 16; ++s) grid[static_cast<size_t>(b) * 16 + s] = bar[s];
     }
@@ -354,6 +447,8 @@ Pattern buildPattern(const Ctx& c, const Seeds& seeds) {
     out.bars = bars;
     out.bpm = c.p.bpm;
     out.seeds = seeds;
+    out.endFill = static_cast<int>(endFill);
+    out.midFill = static_cast<int>(midFill);
     for (size_t i = 0; i < grid.size(); ++i) {
         const double ht = hr.uniform(), hv = hr.uniform();
         if (!grid[i].on) continue;
@@ -377,7 +472,14 @@ Pattern buildPattern(const Ctx& c, const Seeds& seeds) {
         Note& nt = out.notes[k];
         const bool hasNext = k + 1 < out.notes.size();
         const int nextStart = hasNext ? out.notes[k + 1].start : out.lengthTicks();
-        const int gap = std::max(1, nextStart - nt.start);
+        int gap = std::max(1, nextStart - nt.start);
+        // A deliberate rest (drop-out) cuts the note off so the gap is really silent.
+        const size_t nextStep = hasNext ? static_cast<size_t>(out.notes[k + 1].step) : grid.size();
+        for (size_t st = static_cast<size_t>(nt.step) + 1; st < nextStep && st < grid.size(); ++st)
+            if (grid[st].rest) {
+                gap = std::max(1, static_cast<int>(st) * kTicksPerStep - nt.start);
+                break;
+            }
         const bool adjacent = hasNext && out.notes[k + 1].step == nt.step + 1;
         if (nt.glide && adjacent && c.glide > 0.0) {
             nt.length = gap;  // legato: sampler/synth slides when notes touch

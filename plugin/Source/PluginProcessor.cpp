@@ -27,7 +27,7 @@ bool sameShape(const GenerationParams& a, const GenerationParams& b) {
            a.melodyStyle == b.melodyStyle && a.bars == b.bars && feq(a.density, b.density) && feq(a.swing, b.swing) &&
            feq(a.groove, b.groove) && feq(a.variation, b.variation) && feq(a.complexity, b.complexity) &&
            feq(a.humanise, b.humanise) && feq(a.gate, b.gate) && feq(a.velocity, b.velocity) && feq(a.glide, b.glide) &&
-           a.allowChromatic == b.allowChromatic;
+           a.allowChromatic == b.allowChromatic && a.fill == b.fill;
 }
 
 void normalise(Pattern& p) {
@@ -83,6 +83,7 @@ GenerationParams FenixGrooveProcessor::readParams() const {
     p.velocity = pv(apvts, params::velocity);
     p.glide = pv(apvts, params::glide);
     p.allowChromatic = pv(apvts, params::chromatic) > 0.5f;
+    p.fill = static_cast<FillType>(static_cast<int>(pv(apvts, params::fill)));
     p.bpm = currentBpm.load();
     p.seed = static_cast<uint64_t>(pv(apvts, params::seed));
     return p;
@@ -217,7 +218,8 @@ juce::String FenixGrooveProcessor::describe() const {
     const auto pat = getPattern();
     const bool flats = prefersFlats(p.key, p.scale);
     return juce::String(pitchClassName(p.key, flats)) + " " + scaleName(p.scale) + "  |  " + juce::String(pat.bars) +
-           " bars  |  " + juce::String(pat.notes.size()) + " notes  |  seed " + juce::String(static_cast<juce::int64>(p.seed)) +
+           " bars  |  " + juce::String(pat.notes.size()) + " notes  |  fill: " + fillName(static_cast<FillType>(pat.endFill)) +
+           "  |  seed " + juce::String(static_cast<juce::int64>(p.seed)) +
            "  |  " + juce::String(currentBpm.load(), 1) + " BPM";
 }
 
@@ -397,6 +399,8 @@ void FenixGrooveProcessor::getStateInformation(juce::MemoryBlock& destData) {
     const Pattern p = getPattern();
     juce::ValueTree pt("PATTERN");
     pt.setProperty("bars", p.bars, nullptr);
+    pt.setProperty("endFill", p.endFill, nullptr);
+    pt.setProperty("midFill", p.midFill, nullptr);
     pt.setProperty("seedRhythm", juce::String(static_cast<juce::uint64>(p.seeds.rhythm)), nullptr);
     pt.setProperty("seedPitch", juce::String(static_cast<juce::uint64>(p.seeds.pitch)), nullptr);
     pt.setProperty("seedVariation", juce::String(static_cast<juce::uint64>(p.seeds.variation)), nullptr);
@@ -432,6 +436,8 @@ void FenixGrooveProcessor::setStateInformation(const void* data, int sizeInBytes
         auto u64 = [&](const char* id) { return static_cast<uint64_t>(pt.getProperty(id).toString().getLargeIntValue()); };
         Pattern p;
         p.bars = pt.getProperty("bars", 4);
+        p.endFill = pt.getProperty("endFill", 0);
+        p.midFill = pt.getProperty("midFill", 0);
         p.seeds = {u64("seedRhythm"), u64("seedPitch"), u64("seedVariation"), u64("seedHumanise")};
         for (const auto& nt : pt) {
             Note n;

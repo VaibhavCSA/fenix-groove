@@ -52,7 +52,7 @@ private:
     FenixGrooveProcessor& proc;
     fenixui::LookAndFeel lnf;
 
-    Choice genre, subgenre, mode, style, key, scale, length;
+    Choice genre, subgenre, mode, style, key, scale, length, fill;
     Knob density, swing, groove, variation, complexity, humanise, gate, velocity, glide, level, tone;
     Knob octave, seed, bpm;
     juce::ToggleButton syncBpm{"Sync BPM"}, chromatic{"Chromatic"};

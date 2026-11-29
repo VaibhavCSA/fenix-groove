@@ -59,6 +59,7 @@ void usage() {
                  "  --bars 4|8|16  --seed N  --bpm 126  --octave -1\n"
                  "  --density --swing --groove --variation --complexity --humanise --gate --velocity --glide (0..1)\n"
                  "  --chromatic   allow chromatic approach notes\n"
+                 "  --fill auto|none|run|octavebounce|stutter|dropout|approach|pickup\n"
                  "  --out file.mid\n";
 }
 
@@ -99,6 +100,7 @@ int main(int argc, char** argv) {
             else if (a == "--velocity") p.velocity = std::stod(val());
             else if (a == "--glide") p.glide = std::stod(val());
             else if (a == "--chromatic") p.allowChromatic = true;
+            else if (a == "--fill") p.fill = parseEnum<FillType>(val(), static_cast<int>(FillType::Count), fillName, "fill");
             else if (a == "--out") out = val();
             else throw std::runtime_error("unknown option " + a);
         }
@@ -112,7 +114,9 @@ int main(int argc, char** argv) {
     const bool flats = prefersFlats(p.key, p.scale);
     std::cout << genreProfile(p.genre).name << " | " << (p.mode == Mode::Bassline ? "Bassline" : "Melody") << " | "
               << pitchClassName(p.key, flats) << ' ' << scaleName(p.scale) << " | " << p.bars << " bars | seed "
-              << p.seed << " | " << pat.notes.size() << " notes\n"
+              << p.seed << " | " << pat.notes.size() << " notes | fill: "
+              << fillName(static_cast<FillType>(pat.endFill))
+              << (p.bars >= 8 ? std::string(" (mid: ") + fillName(static_cast<FillType>(pat.midFill)) + ")" : std::string()) << "\n"
               << "( # note  / slide  = sustain  : beat )\n"
               << pianoRoll(pat, flats);
     if (!out.empty()) {

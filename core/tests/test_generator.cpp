@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <set>
 
 #include "TestFramework.h"
 #include "fenix/Analysis.h"
@@ -90,8 +91,8 @@ TEST("cross-platform determinism: golden hash (Windows/MSVC, macOS/Clang, Linux/
     const uint64_t h2 = patternHash(generate(p));
     std::printf("      golden: 0x%016llx 0x%016llx\n", static_cast<unsigned long long>(h1),
                 static_cast<unsigned long long>(h2));
-    CHECK(h1 == 0x0588afc42c909f2dull);  // GOLDEN_1
-    CHECK(h2 == 0x96c6be9828e0278dull);  // GOLDEN_2
+    CHECK(h1 == 0x1de1e180c6526f3dull);  // GOLDEN_1
+    CHECK(h2 == 0x7d33a4b3a86e0a53ull);  // GOLDEN_2
 }
 
 TEST("spec 6.3: exact pattern length; notes never spill past the end; monophonic; sane values") {
@@ -154,16 +155,82 @@ TEST("spec 6.4: Variation = 0 gives a strict loop (user explicitly chose repetit
     for (int b = 1; b < 16; ++b) CHECK(barSimilarity(pat, 0, b) > 0.999);
 }
 
-TEST("spec 6.4: the last bar of a pattern carries a turnaround fill") {
-    for (uint64_t seed = 1; seed <= 20; ++seed) {
-        GenerationParams p = base(Genre::TechHouse, Mode::Bassline, seed, 8);
-        p.variation = 0.8;
-        const Pattern pat = generate(p);
-        int lastBarFillNotes = 0;
-        for (const Note& n : pat.notes)
-            if (n.step >= 7 * 16 + 8) ++lastBarFillNotes;
-        CHECK_MSG(lastBarFillNotes == 8, "seed " << seed << " fill " << lastBarFillNotes);
+namespace {
+std::vector<Note> lastSteps(const Pattern& p, int fromStepInBar) {
+    std::vector<Note> out;
+    for (const Note& n : p.notes)
+        if (n.step >= (p.bars - 1) * 16 + fromStepInBar) out.push_back(n);
+    return out;
+}
+}  // namespace
+
+TEST("fills: Auto picks varied phrase endings, not the same run every time") {
+    for (Genre g : kGenres) {
+        std::set<int> kinds;
+        for (uint64_t seed = 1; seed <= 40; ++seed) {
+            GenerationParams p = base(g, Mode::Bassline, seed, 8);
+            p.variation = 0.6;
+            kinds.insert(generate(p).endFill);
+        }
+        CHECK_MSG(kinds.size() >= 5, genreProfile(g).name << " used only " << kinds.size() << " fill types");
     }
+}
+
+TEST("fills: Variation button re-rolls the fill while keeping the motif") {
+    GenerationParams p = base(Genre::TechHouse, Mode::Bassline, 3, 8);
+    p.variation = 0.6;
+    const Pattern a = generate(p);
+    std::set<int> kinds{a.endFill};
+    for (uint64_t s = 1; s <= 12; ++s) kinds.insert(generateVariation(p, a, s).endFill);
+    CHECK(kinds.size() >= 3);
+}
+
+TEST("fills: each style does what it says") {
+    for (uint64_t seed = 1; seed <= 15; ++seed) {
+        GenerationParams p = base(Genre::Techno, Mode::Bassline, seed, 4);
+        p.variation = 0.8;
+        p.humanise = 0.0;
+
+        p.fill = FillType::DropOut;
+        const Pattern drop = generate(p);
+        for (const Note& n : lastSteps(drop, 12)) CHECK_MSG(n.step % 16 == 15, "drop-out leaves only a pickup");
+        const int gapStart = (drop.bars - 1) * kTicksPerBar + 12 * kTicksPerStep;
+        for (const Note& n : drop.notes)  // nothing may ring into the silence
+            if (n.step % 16 != 15) CHECK_MSG(n.start >= gapStart || n.start + n.length <= gapStart, "note rings into drop-out");
+
+        p.fill = FillType::OctaveBounce;
+        const auto bounce = lastSteps(generate(p), 12);
+        CHECK(bounce.size() == 4);
+        for (size_t i = 1; i < bounce.size(); ++i) CHECK(std::abs(bounce[i].pitch - bounce[i - 1].pitch) == 12);
+
+        p.fill = FillType::Stutter;
+        const auto st = lastSteps(generate(p), 14);
+        CHECK(st.size() >= 2);
+        for (const Note& n : st) CHECK(n.pitch == st.back().pitch);
+
+        p.fill = FillType::Approach;
+        const auto ap = lastSteps(generate(p), 14);
+        CHECK(!ap.empty() && ap.back().step % 16 == 15);
+        const int root = baseRootMidi(p.mode, p.key, p.octave);
+        CHECK(std::abs(ap.back().pitch - root) <= 2);  // one scale step from the root
+
+        p.fill = FillType::None;
+        p.variation = 0.0;
+        const Pattern none = generate(p);
+        CHECK(barSimilarity(none, 0, 3) > 0.999);
+    }
+}
+
+TEST("fills: 8+ bar patterns can also breathe half-way (lighter mid-phrase fill)") {
+    int withMid = 0;
+    for (uint64_t seed = 1; seed <= 30; ++seed) {
+        GenerationParams p = base(Genre::TechHouse, Mode::Bassline, seed, 16);
+        p.variation = 0.7;
+        const Pattern pat = generate(p);
+        withMid += pat.midFill != static_cast<int>(FillType::None);
+        CHECK(pat.midFill != static_cast<int>(FillType::Run) && pat.midFill != static_cast<int>(FillType::OctaveBounce));
+    }
+    CHECK_MSG(withMid >= 10 && withMid < 30, withMid << "/30 had a mid fill");
 }
 
 TEST("spec 7 Density: higher density means more notes") {

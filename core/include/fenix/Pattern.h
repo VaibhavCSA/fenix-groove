@@ -40,6 +40,8 @@ struct Pattern {
     int bars = 4;
     double bpm = 124.0;
     Seeds seeds;
+    int endFill = 0;  // FillType used at the end of the pattern (for display)
+    int midFill = 0;  // FillType used half-way (8+ bars)
     std::vector<Note> notes;  // sorted by start, monophonic (no overlaps)
 
     int lengthTicks() const { return bars * kTicksPerBar; }

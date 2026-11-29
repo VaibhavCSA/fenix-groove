@@ -39,6 +39,8 @@ FenixGrooveEditor::FenixGrooveEditor(FenixGrooveProcessor& p)
     setupChoice(key, params::key, "KEY");
     setupChoice(scale, params::scale, "SCALE");
     setupChoice(length, params::length, "LENGTH");
+    setupChoice(fill, params::fill, "FILL");
+    fill.box.setTooltip("How the phrase ends. Auto picks a genre-appropriate fill; press VARIATION to try another.");
 
     setupKnob(density, params::density, "DENSITY");
     setupKnob(swing, params::swing, "SWING");
@@ -80,7 +82,7 @@ FenixGrooveEditor::FenixGrooveEditor(FenixGrooveProcessor& p)
     wavBtn.onClick = [this] { exportFile(true); };
 
     generateBtn.setTooltip("New pattern from a new seed (Seed is saved, so you can always get it back)");
-    variationBtn.setTooltip("Keep the motif, develop bars 5-16 differently");
+    variationBtn.setTooltip("Keep the motif; re-roll the development and the fills");
     rhythmBtn.setTooltip("New rhythm, same melody");
     pitchBtn.setTooltip("New melody, same rhythm");
     downBtn.setTooltip("Transpose down one scale step");
@@ -266,6 +268,10 @@ void FenixGrooveEditor::resized() {
     auto bpmCol = row2.removeFromLeft(84);
     bpm.label.setBounds(bpmCol.removeFromTop(16));
     bpm.slider.setBounds(bpmCol);
+    row2.removeFromLeft(16);
+    auto fillCol = row2.removeFromLeft(150).withTrimmedTop(18);
+    fill.label.setBounds(fillCol.removeFromTop(18));
+    fill.box.setBounds(fillCol.removeFromTop(28));
 
     // Row 3: actions
     auto row3 = juce::Rectangle<int>(12, 242, getWidth() - 24, 44);

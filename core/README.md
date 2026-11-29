@@ -55,7 +55,7 @@ Phrase plan for 16 bars (spec §6.4). It scales proportionally for 4 and 8 bars:
 | 1–4 | Motif stated exactly (the Variation control has no effect here) |
 | 5–8 | Rhythmic variations: notes toggled, more often in the "answer" bars |
 | 9–12 | Development: motif shifted (octave/4th/5th), plus neighbour-note ornaments |
-| 13–16 | Light variation, then a 4–8 step scale run that resolves into the downbeat |
+| 13–16 | Light variation, then a phrase-ending **fill**: Run, Octave Bounce, Stutter, Drop-out, Approach or Pickup. *Auto* picks one by genre (Tech House favours drop-outs and approaches, Techno favours bounces and stutters, EDM favours runs). 8+ bar patterns also get a lighter mid-phrase fill. |
 
 Variation = 0 gives a strict loop, because the user asked for one.
 
@@ -65,6 +65,7 @@ Each test maps to a line of the spec:
 - **285,052 notes** across 12 keys × 12 scales × 3 genres × 2 modes × all 16 styles: **zero out of scale**. Chromatic notes appear only when enabled.
 - Same seed gives an identical pattern. **Golden hashes** must match on Windows, macOS and Linux (CI).
 - Exact bar length, no notes spill past the end, monophonic, valid velocity and pitch, at every length from 1 to 32 bars.
+- Fills vary: *Auto* uses ≥5 different endings per genre over 40 seeds. Each fill style does what it says, and drop-outs are truly silent.
 - 16 bars **evolve** (some later bar always differs), but stay **related** (≥80% of runs keep >25% similarity to the motif).
 - Density increases note count. Swing shifts only the odd 16ths. Tech House bass keeps <10% of notes on the kick.
 - Key change keeps the rhythm identical (including 7→5-note scales). Diatonic transpose stays in scale.
